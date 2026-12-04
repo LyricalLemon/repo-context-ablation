@@ -1,0 +1,197 @@
+"""Tests for the prompt packer and the four MVP conditions.
+
+AI-written (Claude Code, 4 Dec 2026), disclosed in the AI-use log.
+
+CPU only. A stub tokeniser counts whitespace-separated words, so budgets can
+be checked by hand; one test uses the real Qwen tokeniser.
+"""
+
+import pytest
+
+from rca.chunking import Chunk, fixed_windows, split_lines
+from rca.conditions import CONDITIONS, Config, build_task_prompts
+from rca.data.cceval import Task
+from rca.packer import count_tokens, cut_prefix, cut_snippet_end, merge_spans, pack
+from rca.prompt import plain_prompt, render_snippets
+from rca.symbols import RepoSymbols, resolve
+
+
+class WordTokenizer:
+    """One token per whitespace-separated word."""
+
+    def __call__(self, text, add_special_tokens=False):
+        return {"input_ids": list(range(len(text.split())))}
+
+
+W = WordTokenizer()
+
+
+def numbered(n: int, prefix: str = "line") -> str:
+    """n lines of two words each: 'line0 x', 'line1 x', ..."""
+    return "".join(f"{prefix}{i} x\n" for i in range(n))
+
+
+# --- prompt format ------------------------------------------------------------
+
+def test_plain_prompt_unchanged_and_block_matches():
+    snippets = [("a.py", "x = 1"), ("b.py", "y = 2\n")]
+    p = plain_prompt(snippets, "c.py", "import a\n")
+    assert p == "# file: a.py\nx = 1\n\n# file: b.py\ny = 2\n\n# file: c.py\nimport a\n"
+    assert p.startswith(render_snippets(snippets) + "\n# file: c.py\n")
+    assert plain_prompt([], "c.py", "z\n") == "# file: c.py\nz\n"
+
+
+# --- merge_spans ---------------------------------------------------------------
+
+FILES = {"a.py": numbered(60), "b.py": numbered(30, "b")}
+WIN = {c.id: c for c in fixed_windows(FILES)}  # a.py:0-20, 10-30, ..., b.py:0-20, 10-30
+
+
+def test_overlapping_and_touching_chunks_merge():
+    spans = merge_spans([(WIN["a.py:0-20"], 3), (WIN["a.py:10-30"], 1), (WIN["a.py:30-50"], 2)], FILES)
+    assert [(s.file, s.start_line, s.end_line, s.best_rank) for s in spans] == [("a.py", 0, 50, 1)]
+    assert spans[0].text == "".join(split_lines(FILES["a.py"])[0:50])
+
+
+def test_separate_chunks_stay_apart_and_best_is_last():
+    spans = merge_spans([(WIN["a.py:0-20"], 1), (WIN["a.py:40-60"], 3), (WIN["b.py:0-20"], 2)], FILES)
+    assert [(s.file, s.start_line, s.best_rank) for s in spans] == [("a.py", 40, 3), ("b.py", 0, 2), ("a.py", 0, 1)]
+    text = "".join(s.text for s in spans)
+    assert len(split_lines(text)) == len(set(split_lines(text)))  # no line repeats
+
+
+# --- pack ----------------------------------------------------------------------
+
+def test_pack_never_exceeds_budget_and_merges():
+    ranked = list(WIN.values())
+    for budget in (0, 10, 45, 50, 100, 500):
+        p = pack(W, ranked, FILES, budget, min_remaining=1)
+        assert p.tokens <= budget
+        assert p.tokens == count_tokens(W, render_snippets(p.snippets))
+    p = pack(W, ranked, FILES, 500, min_remaining=1)
+    # everything fits once merged: 60 + 30 lines of 2 words, plus 3 words per header
+    assert p.tokens == 2 * 90 + 3 * 2
+    assert [s.file for s in p.spans] == ["b.py", "a.py"]
+
+
+def test_pack_skips_a_big_chunk_and_takes_a_smaller_one():
+    files = {"big.py": numbered(20), "small.py": numbered(3)}
+    big = Chunk("big.py", 0, 20, files["big.py"])       # 40 words + 3 for the header
+    small = Chunk("small.py", 0, 3, files["small.py"])  # 6 words + 3
+    p = pack(W, [big, small], files, 20, min_remaining=1)
+    assert p.chunk_ids == ["small.py:0-3"] and p.skipped == 1 and p.tokens == 9
+
+
+def test_pack_overlapping_chunk_costs_only_new_lines():
+    first = pack(W, [WIN["a.py:0-20"]], FILES, 1000, min_remaining=1)
+    both = pack(W, [WIN["a.py:0-20"], WIN["a.py:10-30"]], FILES, 1000, min_remaining=1)
+    assert both.tokens - first.tokens == 2 * 10  # 10 new lines, no new header
+
+
+def test_pack_empty_ranking():
+    p = pack(W, [], FILES, 100)
+    assert p.snippets == [] and p.tokens == 0 and p.chunk_ids == []
+
+
+def test_pack_stops_when_little_room_is_left():
+    p = pack(W, list(WIN.values()), FILES, 50, min_remaining=32)
+    assert p.tokens <= 50 and len(p.chunk_ids) == 1  # 43 used, 7 left < 32
+
+
+# --- cuts ----------------------------------------------------------------------
+
+def test_cut_prefix_unchanged_under_budget():
+    assert cut_prefix(W, numbered(5), 10) == (numbered(5), 0, False)
+
+
+def test_cut_prefix_drops_whole_lines_from_start():
+    text = numbered(50)
+    out, dropped, mid = cut_prefix(W, text, 21)
+    assert text.endswith(out) and out.startswith("line40 ")
+    assert (dropped, mid) == (40, False) and count_tokens(W, out) == 20
+
+
+def test_cut_prefix_mid_line_fallback():
+    text = "a b\n" + " ".join(f"w{i}" for i in range(30))  # last line: 30 words, no newline
+    out, dropped, mid = cut_prefix(W, text, 10)
+    assert mid and dropped == 1 and count_tokens(W, out) <= 10 and text.endswith(out)
+
+
+def test_cut_snippet_end_keeps_the_header():
+    text = "class Foo:\n" + numbered(40, "    attr")
+    out, dropped = cut_snippet_end(W, "m.py", text, 20)
+    assert out.startswith("class Foo:\n") and text.startswith(out)
+    assert count_tokens(W, render_snippets([("m.py", out)])) <= 20 and dropped > 0
+    assert cut_snippet_end(W, "m.py", "a b\n", 20) == ("a b\n", 0)
+
+
+# --- build_task_prompts --------------------------------------------------------
+
+def repo() -> dict[str, str]:
+    files = {f"pkg/filler{j}.py": "".join(f"value_{j}_{i} = compute_{i}(other)\n" for i in range(60))
+             for j in range(4)}
+    files["pkg/util.py"] = ("import os\n\n" + "".join(f"# note {i}\n" for i in range(30))
+                            + "def helper(x):\n    return os.path.join(x, 'helper')\n")
+    files["main.py"] = "from pkg import util\n\ndef run(x):\n    return util.helper(x)\n"
+    return files
+
+
+def task_and_row(files):
+    prompt = "from pkg import util\n\ndef run(x):\n    return util."
+    task = Task("t/1", "r", "main.py", 0, prompt, "helper(x)")
+    res = resolve(RepoSymbols.from_files(files), "main.py", prompt, "helper(x)")
+    assert res.status == "unique"
+    return task, res.to_dict()
+
+
+def test_build_task_prompts_conditions():
+    files = repo()
+    task, row = task_and_row(files)
+    rows = build_task_prompts(task, row, files, W, Config(budget=120, prefix_budget=100))
+    by = {r["condition"]: r for r in rows}
+    assert [r["condition"] for r in rows] == list(CONDITIONS)
+    for r in rows:
+        assert r["context"].endswith("# file: main.py\nfrom pkg import util\n\ndef run(x):\n    return util")
+        assert (r["context"] + r["completion"]).endswith("return util.helper(x)\n")
+        assert r["retrieved_tokens"] <= 120
+        assert not any(c.startswith("main.py:") for c in r["chunks"])  # current file never indexed
+    assert by["none"]["retrieved_tokens"] == 0 and by["none"]["chunks"] == []
+    assert "def helper(x):" in by["oracle"]["context"] and by["oracle"]["oracle_lines_dropped"] == 0
+    assert not by["random"]["relevant_packed"]
+    assert by["random"]["retrieved_tokens"] > 0
+    assert by["bm25"]["first_relevant_rank"] is not None and by["bm25"]["n_relevant"] >= 1
+
+
+def test_random_condition_is_deterministic_per_task():
+    files = repo()
+    task, row = task_and_row(files)
+    cfg = Config(budget=200)
+    other_task = Task("t/2", task.repo_id, task.file, 0, task.prompt, task.groundtruth)
+    first = build_task_prompts(task, row, files, W, cfg)[1]
+    again = build_task_prompts(task, row, files, W, cfg)[1]
+    other = build_task_prompts(other_task, row, files, W, cfg)[1]
+    assert first["condition"] == "random"
+    assert first["chunks"] == again["chunks"]
+    assert first["chunks"] != other["chunks"]
+
+
+# --- real tokeniser ----------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def qwen():
+    from rca.models import load_tokenizer
+
+    try:
+        return load_tokenizer("qwen")
+    except Exception as exc:  # not on a lab machine, or cache missing
+        pytest.skip(f"tokeniser qwen unavailable: {exc}")
+
+
+@pytest.mark.tokenizers
+def test_qwen_budget_is_respected(qwen):
+    files = {f"m{j}.py": "".join(f"def f_{j}_{i}(a, b):\n    return a * {i} + b\n" for i in range(200))
+             for j in range(5)}
+    ranked = fixed_windows(files)
+    p = pack(qwen, ranked, files, 2048)
+    assert 2048 - 300 < p.tokens <= 2048
+    assert p.tokens == count_tokens(qwen, render_snippets(p.snippets))

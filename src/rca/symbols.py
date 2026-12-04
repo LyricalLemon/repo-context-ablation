@@ -88,6 +88,11 @@ class DefSite:
     def to_dict(self) -> dict:
         return asdict(self)
 
+    @classmethod
+    def from_dict(cls, d: dict) -> "DefSite":
+        """Inverse of to_dict, for sites read back from JSON (lists become tuples)."""
+        return cls(**{**d, "header": tuple(tuple(span) for span in d["header"])})
+
 
 # ---------------------------------------------------------------- one file
 

@@ -6,16 +6,24 @@ Each file is introduced by a "# file: <path>" comment line. Retrieved files
 come first, then the current file up to the cursor. Qwen's native
 <|repo_name|> / <|file_sep|> format is a pilot comparison, not used here.
 
+render_snippets (added 4 Dec 2026, also AI-written) is the retrieved block
+alone, so the packer counts exactly what the prompt holds.
+
 backed_up_cursor (added 26 Nov 2026, also AI-written) holds the measured-line
 rule decided on 22 Nov: the cursor is backed up by one character, so the
 measured line is "." + ground truth + newline.
 """
 
 
+def render_snippets(snippets: list[tuple[str, str]]) -> str:
+    """The retrieved block on its own, exactly as plain_prompt places it before
+    the current file. The packer counts this text against the budget."""
+    return "\n".join(f"# file: {path}\n{_with_newline(text)}" for path, text in snippets)
+
+
 def plain_prompt(snippets: list[tuple[str, str]], current_path: str, current_prefix: str) -> str:
-    parts = [f"# file: {path}\n{_with_newline(text)}" for path, text in snippets]
-    parts.append(f"# file: {current_path}\n{current_prefix}")
-    return "\n".join(parts)
+    current = f"# file: {current_path}\n{current_prefix}"
+    return render_snippets(snippets) + "\n" + current if snippets else current
 
 
 def _with_newline(text: str) -> str:
