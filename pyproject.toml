@@ -16,4 +16,5 @@ where = ["src"]
 testpaths = ["tests"]
 markers = [
     "tokenizers: needs the pinned Hugging Face tokenisers in the local cache (lab machines only)",
+    "data: needs the fetched CrossCodeEval repositories in $FYP/data/cceval (lab machines only)",
 ]
