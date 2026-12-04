@@ -1,6 +1,7 @@
 """Teacher-forced surprisal of a completion given its context.
 
 AI-written (Claude Code, 20 Nov 2026), disclosed in the AI-use log.
+first_token_straddles added 26 Nov 2026, also AI-written.
 
 The context and completion are tokenised together, as the model would see them
 in use, and character offsets decide which tokens belong to the completion.
@@ -60,6 +61,17 @@ def completion_positions(offsets: list[tuple[int, int]], boundary: int) -> list[
     if positions != expected:
         raise ValueError(f"completion tokens are not contiguous: {positions}")
     return positions
+
+
+def first_token_straddles(tokenizer, context: str, completion: str) -> bool:
+    """True if the first completion token starts inside the context, when the
+    two are tokenised together (for example Qwen's "()." in "foo()" + ".bar").
+    Tokeniser only, no model, so it runs on CPU."""
+    text = context + completion
+    boundary = len(context)
+    offsets = [tuple(o) for o in tokenizer(text, return_offsets_mapping=True)["offset_mapping"]]
+    first = completion_positions(offsets, boundary)[0]
+    return offsets[first][0] < boundary
 
 
 def score_completion(
