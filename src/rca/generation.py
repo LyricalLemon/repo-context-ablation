@@ -1,15 +1,18 @@
 """Greedy generation of the next line, and exact match.
 
 AI-written (Claude Code, 20 Nov 2026), disclosed in the AI-use log.
+greedy_continuation and first_line added 9 Dec 2026, also AI-written, so
+runs can save the raw greedy text (for CrossCodeEval-style post-processing
+later) as well as its first line.
 """
 
 import torch
 
 
-def greedy_line(model, tokenizer, prompt: str, max_new_tokens: int = 48) -> str:
-    """Greedily continue `prompt` and return the text up to the first newline.
+def greedy_continuation(model, tokenizer, prompt: str, max_new_tokens: int = 48) -> str:
+    """Greedily continue `prompt` for max_new_tokens and return the raw text.
 
-    Generation always runs for max_new_tokens and is then cut, which is
+    Generation always runs for max_new_tokens (no stop string), which is
     simpler than stopping criteria and cheap at this length.
     """
     enc = tokenizer(prompt, return_tensors="pt").to(model.device)
@@ -21,8 +24,17 @@ def greedy_line(model, tokenizer, prompt: str, max_new_tokens: int = 48) -> str:
             do_sample=False,
             pad_token_id=pad,
         )
-    text = tokenizer.decode(out[0, enc["input_ids"].shape[1]:], skip_special_tokens=True)
+    return tokenizer.decode(out[0, enc["input_ids"].shape[1]:], skip_special_tokens=True)
+
+
+def first_line(text: str) -> str:
+    """The text up to, not including, the first newline."""
     return text.split("\n", 1)[0]
+
+
+def greedy_line(model, tokenizer, prompt: str, max_new_tokens: int = 48) -> str:
+    """Greedily continue `prompt` and return the text up to the first newline."""
+    return first_line(greedy_continuation(model, tokenizer, prompt, max_new_tokens))
 
 
 def exact_match(generated: str, reference: str) -> bool:
