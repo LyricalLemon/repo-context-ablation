@@ -197,9 +197,26 @@ def test_summarise_by_hand():
     # bm25 drops: a 10 - 4 = 6, b 6 - 6 = 0 (not lower)
     q = s["paired_vs_none"]["bm25"]
     assert (q["target_bits_drop_mean"], q["tasks_lower"], q["em_gained"], q["em_lost"]) == (3.0, 1, 0, 0)
+    assert "bm25_by_target_in_retrieved" not in s  # rows without the flag (old prompt files)
     split = s["bm25_by_relevant_packed"]
     assert (split["packed"]["n"], split["packed"]["target_bits_mean"]) == (1, 4.0)
     assert (split["not_packed"]["n"], split["not_packed"]["em"]) == (1, 1)
+
+
+def test_summarise_splits_bm25_by_target_shown():
+    rows = [result("a", "bm25", 1.0, em=True), result("b", "bm25", 7.0), result("c", "bm25", 5.0)]
+    for r, shown in zip(rows, [True, False, False]):
+        r["target_in_retrieved"] = shown
+    split = summarise(rows)["bm25_by_target_in_retrieved"]
+    assert (split["name_shown"]["n"], split["name_shown"]["em"]) == (1, 1)
+    assert (split["name_not_shown"]["n"], split["name_not_shown"]["target_bits_mean"]) == (2, 6.0)
+
+
+def test_run_row_copies_target_in_retrieved():
+    stub = lambda c, comp: fake_tokens(comp, [".concatenate", "(a)\n"], [1.0, 1.0])
+    gen = lambda p: ""
+    assert run_row(make_row(target_in_retrieved=True), score=stub, generate=gen)[0]["target_in_retrieved"] is True
+    assert run_row(make_row(), score=stub, generate=gen)[0]["target_in_retrieved"] is None
 
 
 # --- the real MVP prompts under the real tokeniser ---------------------------

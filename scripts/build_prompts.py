@@ -21,7 +21,7 @@ import statistics
 import sys
 from pathlib import Path
 
-from rca.conditions import CONDITIONS, Config, build_task_prompts
+from rca.conditions import CONDITIONS, Config, build_task_prompts, mentions
 from rca.data.cceval import load_tasks
 from rca.models import get_spec, load_tokenizer
 from rca.packer import count_tokens
@@ -84,6 +84,8 @@ def main() -> int:
             assert count_tokens(tok, prefix) == r["prefix_tokens"] <= cfg.prefix_budget, r["task_id"]
             assert r["context"].endswith(f"# file: {task.file}\n" + prefix), r["task_id"]
             assert (r["context"] + r["completion"]).endswith("." + task.groundtruth + "\n"), r["task_id"]
+            if r["condition"] == "random":  # decided 9 Dec 2026: random never shows the target name
+                assert not mentions(srow["target"], block), r["task_id"]
         rows += task_rows
         print(f"  {i:2d}/{len(sample)} {task.task_id}: " + ", ".join(
             f"{r['condition']} {r['retrieved_tokens']}" for r in task_rows))
@@ -117,6 +119,7 @@ def summarise(rows: list[dict], cfg: Config) -> dict:
                                  "min": min(r["retrieved_tokens"] for r in rs),
                                  "max": max(r["retrieved_tokens"] for r in rs)} for c, rs in by.items()},
         "context_tokens_max": max(r["context_tokens"] for r in rows),
+        "target_in_retrieved": {c: sum(r["target_in_retrieved"] for r in rs) for c, rs in by.items()},
         "prefixes_cut": sum(r["prefix_lines_dropped"] > 0 or r["prefix_mid_line"] for r in by["none"]),
         "prefixes_cut_mid_line": sum(r["prefix_mid_line"] for r in by["none"]),
         "oracles_cut": sum(r["oracle_lines_dropped"] > 0 for r in by["oracle"]),

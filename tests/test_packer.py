@@ -9,7 +9,7 @@ be checked by hand; one test uses the real Qwen tokeniser.
 import pytest
 
 from rca.chunking import Chunk, fixed_windows, split_lines
-from rca.conditions import CONDITIONS, Config, build_task_prompts
+from rca.conditions import CONDITIONS, Config, build_task_prompts, mentions
 from rca.data.cceval import Task
 from rca.packer import count_tokens, cut_prefix, cut_snippet_end, merge_spans, pack
 from rca.prompt import plain_prompt, render_snippets
@@ -173,6 +173,41 @@ def test_random_condition_is_deterministic_per_task():
     assert first["condition"] == "random"
     assert first["chunks"] == again["chunks"]
     assert first["chunks"] != other["chunks"]
+
+
+@pytest.mark.parametrize("text, found", [
+    ("return util.helper(x)", True),
+    ("helper = 1", True),
+    ("helpers = []", False),
+    ("my_helper()", False),
+    ("helper_tools.run()", False),
+    ("x = 'helper'", True),       # inside a string still shows the name
+    ("pkg/helper/io.py", True),   # a path segment
+    ("pkg/helper_io.py", False),
+])
+def test_mentions_whole_identifier(text, found):
+    assert mentions("helper", text) is found
+
+
+def test_random_never_shows_the_target_name():
+    """Added 9 Dec 2026: chunks that use the name, or whose path names it, are
+    left out of random, while bm25 may still retrieve them."""
+    files = repo()
+    files["pkg/caller.py"] = "".join(f"y_{i} = util.helper(z_{i})\n" for i in range(30))
+    files["pkg/helper/io.py"] = "".join(f"plain_{i} = {i}\n" for i in range(30))
+    task, row = task_and_row(files)
+    for seed in range(20):  # many shuffles, so the rule is tested, not luck
+        rows = build_task_prompts(task, row, files, W, Config(budget=400, prefix_budget=100, seed=seed))
+        by = {r["condition"]: r for r in rows}
+        r = by["random"]
+        block = r["context"][:r["retrieved_chars"]]
+        assert r["retrieved_tokens"] > 0
+        assert not mentions("helper", block) and r["target_in_retrieved"] is False
+        assert not any(c.startswith(("pkg/caller.py:", "pkg/helper/io.py:")) for c in r["chunks"])
+        assert by["oracle"]["target_in_retrieved"] is True
+        assert by["none"]["target_in_retrieved"] is False
+    # bm25 is not filtered: the query mentions util, so caller chunks can rank
+    assert by["bm25"]["target_in_retrieved"] == mentions("helper", by["bm25"]["context"][:by["bm25"]["retrieved_chars"]])
 
 
 # --- real tokeniser ----------------------------------------------------------

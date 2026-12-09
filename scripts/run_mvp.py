@@ -174,6 +174,11 @@ def report(summary: dict, out: Path) -> None:
         for k, g in summary["bm25_by_relevant_packed"].items():
             if g["n"]:
                 print(f"  {k:<11} n {g['n']:>3}  EM {g['em']:>3}  target mean {g['target_bits_mean']:6.2f}")
+    if "bm25_by_target_in_retrieved" in summary:
+        print("\nbm25 by whether the retrieved block shows the target name")
+        for k, g in summary["bm25_by_target_in_retrieved"].items():
+            if g["n"]:
+                print(f"  {k:<14} n {g['n']:>3}  EM {g['em']:>3}  target mean {g['target_bits_mean']:6.2f}")
     print(f"\nrows {summary['rows']} | load {summary['load_seconds']} s | "
           f"{summary['seconds_per_row_mean']} s per row | peak GPU {summary['peak_gpu_gib']} GiB")
     if "logits_to_keep_max_abs_diff_bits" in summary:

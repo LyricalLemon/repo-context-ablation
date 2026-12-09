@@ -80,6 +80,8 @@ def run_row(row: dict, *, score: Score, generate: Generate) -> tuple[dict, list[
     line, line_standard = first_line(raw), first_line(raw_standard)
     result = {
         **{k: row[k] for k in COPY_FIELDS},
+        # added to the prompts on 9 Dec 2026; None for prompt files built before
+        "target_in_retrieved": row.get("target_in_retrieved"),
         "target": name,
         "line_tokens": len(scores),
         "line_bits": sum(t.bits for t in scores),
@@ -211,4 +213,9 @@ def summarise(results: list[dict]) -> dict:
             "packed": _group([r for r in rows if r["relevant_packed"]]),
             "not_packed": _group([r for r in rows if not r["relevant_packed"]]),
         }
+        if all(r.get("target_in_retrieved") is not None for r in rows):
+            out["bm25_by_target_in_retrieved"] = {
+                "name_shown": _group([r for r in rows if r["target_in_retrieved"]]),
+                "name_not_shown": _group([r for r in rows if not r["target_in_retrieved"]]),
+            }
     return out
