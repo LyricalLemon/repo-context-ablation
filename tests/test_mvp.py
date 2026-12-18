@@ -219,6 +219,37 @@ def test_run_row_copies_target_in_retrieved():
     assert run_row(make_row(), score=stub, generate=gen)[0]["target_in_retrieved"] is None
 
 
+def test_summarise_oracle_position_by_hand():
+    """Added 18 Dec 2026 (pilot, report-only)."""
+    rows = [
+        result("a", "oracle_first", 3.0), result("a", "oracle_last", 1.0, em=True),
+        result("b", "oracle_first", 2.0, em=True), result("b", "oracle_last", 2.0, em=True),
+        result("c", "oracle_first", 0.5, em=True), result("c", "oracle_last", 4.5),
+        result("a", "none", 9.0), result("b", "none", 9.0), result("c", "none", 9.0),
+    ]
+    s = summarise(rows)
+    assert list(s["conditions"]) == ["none", "oracle_first", "oracle_last"]
+    o = s["oracle_position"]
+    # first - last: a +2, b 0, c -4
+    assert (o["n"], o["first_minus_last_mean"], o["first_minus_last_median"]) == (3, -0.667, 0.0)  # _mean rounds to 3 places
+    assert (o["first_target_bits_mean"], o["last_target_bits_mean"]) == (1.833, 2.5)
+    assert (o["tasks_first_higher"], o["em_first"], o["em_last"]) == (1, 2, 2)
+    assert (o["em_first_only"], o["em_last_only"]) == (1, 1)
+    assert s["paired_vs_none"]["oracle_last"]["tasks_lower"] == 3
+
+
+def test_run_row_copies_pilot_fields():
+    stub = lambda c, comp: fake_tokens(comp, [".concatenate", "(a)\n"], [1.0, 1.0])
+    gen = lambda p: ""
+    row = make_row(condition="oracle_first", prompt_format="plain", oracle_tokens=40, filler_tokens=2000,
+                   tokens_by_model={"gemma": {"context": 10, "retrieved": 5, "prefix": 4}})
+    r = run_row(row, score=stub, generate=gen)[0]
+    assert (r["prompt_format"], r["oracle_tokens"], r["filler_tokens"]) == ("plain", 40, 2000)
+    assert r["tokens_by_model"]["gemma"]["context"] == 10
+    old = run_row(make_row(), score=stub, generate=gen)[0]  # prompt files from before 18 Dec
+    assert old["prompt_format"] is None and old["tokens_by_model"] is None
+
+
 # --- the real MVP prompts under the real tokeniser ---------------------------
 
 @pytest.fixture(scope="module", params=["qwen", "gemma"])

@@ -1,6 +1,7 @@
 """Apply the pilot gates (configs/pilot_gates.toml) to a run, and save the verdicts.
 
-AI-written (Claude Code, 9 Dec 2026), disclosed in the AI-use log.
+AI-written (Claude Code, 9 Dec 2026; format checks and the oracle-position
+report added 18 Dec 2026), disclosed in the AI-use log.
 See rca.gates for what each margin means.
 
 Usage (lab machine, inside the rca environment; CPU only, reads results):
@@ -11,6 +12,9 @@ Usage (lab machine, inside the rca environment; CPU only, reads results):
 Output: gates.json in RUN_DIR (gates_dev.json with --dev), holding the verdicts,
 the margins file's sha256 and the git commit. A run built from the MVP
 prompts is refused without --dev, so the MVP cannot be reported as the pilot.
+The main run must be in the plain format and the --native run in the native
+format. If the run's summary has the oracle-position control, it is copied into
+gates.json and printed, labelled report-only: no decision depends on it.
 """
 
 import argparse
@@ -19,7 +23,7 @@ import json
 import sys
 from pathlib import Path
 
-from rca.gates import gate_format, gate_no_context, gate_oracle, load_gates
+from rca.gates import check_run_formats, gate_format, gate_no_context, gate_oracle, load_gates
 from rca.runlog import REPO_ROOT, git_state, write_json
 
 
@@ -47,16 +51,16 @@ def main() -> int:
         return 1
 
     try:
+        native_meta, native_rows = load_run(Path(args.native)) if args.native else (None, None)
+        check_run_formats(meta, native_meta)
         verdicts = {"oracle": gate_oracle(rows, cfg), "no_context": gate_no_context(rows, cfg)}
         if args.native:
-            native_meta, native_rows = load_run(Path(args.native))
-            if native_meta["config"]["model"] != meta["config"]["model"]:
-                print("the plain and native runs use different models", file=sys.stderr)
-                return 1
             verdicts["format"] = gate_format(rows, native_rows, cfg)
     except ValueError as e:
         print(e, file=sys.stderr)
         return 1
+    summary_path = run / "summary.json"
+    position = json.loads(summary_path.read_text()).get("oracle_position") if summary_path.exists() else None
 
     out = {
         "status": "development data, not a pilot result" if args.dev else "pilot",
@@ -67,6 +71,7 @@ def main() -> int:
         "gates_sha256": hashlib.sha256(Path(args.gates).read_bytes()).hexdigest(),
         "git": git_state(),
         "verdicts": verdicts,
+        "report_only": {"oracle_position": position},
     }
     path = run / ("gates_dev.json" if args.dev else "gates.json")
     write_json(path, out)
@@ -87,6 +92,11 @@ def main() -> int:
         for cond, p in f["conditions"].items():
             print(f"  {cond}: plain {p['em_plain']}, native {p['em_native']} "
                   f"({p['em_gain_tasks']:+d} tasks; needs {f['min_em_gain_pct']}%) {'ok' if p['passed'] else 'short'}")
+    if position:
+        print(f"Oracle position (report-only, no gate): n {position['n']}; '.name' bits first "
+              f"{position['first_target_bits_mean']:.2f} / last {position['last_target_bits_mean']:.2f} "
+              f"(first higher on {position['tasks_first_higher']}); EM first {position['em_first']} / "
+              f"last {position['em_last']}")
     print(f"saved {path}")
     return 0
 

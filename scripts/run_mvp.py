@@ -1,6 +1,7 @@
-"""Run one model on every MVP prompt: surprisal, greedy generation and exact match.
+"""Run one model on every prompt of a prompt file: surprisal, greedy generation and exact match.
 
-AI-written (Claude Code, 9 Dec 2026), disclosed in the AI-use log.
+AI-written (Claude Code, 9 Dec 2026; --experiment and shared prompt files added
+18 Dec 2026 for the pilot), disclosed in the AI-use log.
 See rca.mvp for what is measured on each row.
 
 Usage (lab machine with a 20 GB GPU, otter133 to otter162, inside the rca environment):
@@ -8,7 +9,10 @@ Usage (lab machine with a 20 GB GPU, otter133 to otter162, inside the rca enviro
     python scripts/run_mvp.py --model qwen                                      # all 200 rows
     python scripts/run_mvp.py --model qwen --resume $FYP/runs/mvp/<run folder>  # after an interruption
 
-Output: $FYP/runs/mvp/<time>_<host>_<model>/ with
+    # Pilot: the plain file serves both models (its meta's for_models), the native file Qwen only
+    python scripts/run_mvp.py --model gemma --experiment pilot --prompts $FYP/data/cceval/pilot_prompts_plain.jsonl
+
+Output: $FYP/runs/<experiment>/<time>_<host>_<model>/ with
     meta.json       config, model and revision, git commit, prompts file and its sha256
     results.jsonl   one row per task and condition (written as each finishes)
     tokens.jsonl    every completion token's surprisal
@@ -42,6 +46,7 @@ def sha256(path: Path) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", required=True, choices=["gemma", "qwen"])
+    ap.add_argument("--experiment", default="mvp", help="run folder group under $FYP/runs/ (mvp, pilot)")
     ap.add_argument("--prompts", help="prompt file (default: $FYP/data/cceval/mvp_prompts_<model>.jsonl)")
     ap.add_argument("--limit", type=int, help="only the first N tasks (all their conditions)")
     ap.add_argument("--max-new-tokens", type=int, default=64)
@@ -52,10 +57,13 @@ def main() -> int:
 
     prompts = Path(args.prompts or FYP / "data" / "cceval" / f"mvp_prompts_{args.model}.jsonl")
     prompts_meta = json.loads(prompts.with_name(prompts.stem + "_meta.json").read_text())
-    if prompts_meta["config"]["model"] != args.model:
-        print(f"{prompts.name} was built with the {prompts_meta['config']['model']} tokeniser, "
+    pconf = prompts_meta["config"]
+    for_models = pconf.get("for_models", [pconf["model"]])  # MVP files: only the budget tokeniser's model
+    if args.model not in for_models:
+        print(f"{prompts.name} is for {for_models} (budget counted with the {pconf['model']} tokeniser), "
               f"not {args.model}", file=sys.stderr)
         return 1
+    prompt_format = pconf.get("prompt_format", "plain")
     prompts_sha = sha256(prompts)
 
     rows = [json.loads(line) for line in prompts.read_text(encoding="utf-8").splitlines()]
@@ -83,14 +91,15 @@ def main() -> int:
         write_json(out / "meta.json", meta)
         print(f"resuming {out}: {len(done)} rows already done")
     else:
-        out = run_dir("mvp", args.model)
+        out = run_dir(args.experiment, args.model)
         config = {
             "script": "run_mvp.py", "model": args.model, "prompts": str(prompts),
             "prompts_sha256": prompts_sha, "prompts_git": prompts_meta["git"],
             "prompts_settings": prompts_meta["config"].get("settings"),
             "limit": args.limit, "max_new_tokens": args.max_new_tokens,
             "check_logits_to_keep": args.check_logits_to_keep,
-            "decoding": "greedy", "target_span": "dot_name", "prompt_format": "plain",
+            "experiment": args.experiment, "budget_tokenizer": pconf["model"],
+            "decoding": "greedy", "target_span": "dot_name", "prompt_format": prompt_format,
         }
         write_json(out / "meta.json", run_metadata(config, spec, seed=SEED))
         done = set()
@@ -127,7 +136,7 @@ def main() -> int:
             for t in tokens:  # tokens first: a pair counts as done once its result is written
                 tokens_out.write(t)
             results_out.write(result)
-            print(f"{i:4d}/{len(todo)} {row['task_id']:<24} {row['condition']:<7} "
+            print(f"{i:4d}/{len(todo)} {row['task_id']:<24} {row['condition']:<12} "
                   f"{row['context_tokens']:>5}t  em {'Y' if result['em'] else '-'}"
                   f"{'Y' if result['em_standard'] else '-'}  "
                   f"target {result['target_bits']['bits']:6.2f} bits  "
@@ -158,17 +167,25 @@ def finish(out: Path, *, load_seconds, max_diff) -> int:
 
 def report(summary: dict, out: Path) -> None:
     conds = summary["conditions"]
-    print(f"\n{'condition':<10}{'n':>4}{'EM':>5}{'EM std':>8}{'line bits':>11}"
+    print(f"\n{'condition':<13}{'n':>4}{'EM':>5}{'EM std':>8}{'line bits':>11}"
           f"{'target mean':>13}{'target median':>15}{'not exact':>11}")
     for c, g in conds.items():
-        print(f"{c:<10}{g['n']:>4}{g['em']:>5}{g['em_standard']:>8}{g['line_bits_mean']:>11.2f}"
+        print(f"{c:<13}{g['n']:>4}{g['em']:>5}{g['em_standard']:>8}{g['line_bits_mean']:>11.2f}"
               f"{g['target_bits_mean']:>13.2f}{g['target_bits_median']:>15.2f}{g['target_span_not_exact']:>11}")
     if "paired_vs_none" in summary:
         print("\nPaired against no context (target = '.name' bits; drop = none minus condition)")
         for c, p in summary["paired_vs_none"].items():
-            print(f"  {c:<8} n {p['n']:>3}  drop mean {p['target_bits_drop_mean']:6.2f}  "
+            print(f"  {c:<12} n {p['n']:>3}  drop mean {p['target_bits_drop_mean']:6.2f}  "
                   f"median {p['target_bits_drop_median']:6.2f}  lower on {p['tasks_lower']:>3}  "
                   f"EM +{p['em_gained']} -{p['em_lost']}")
+    if "oracle_position" in summary:
+        o = summary["oracle_position"]
+        print(f"\nOracle position (report-only): first = definition at the start of the block, last = next to the cursor")
+        print(f"  n {o['n']}  target bits mean first {o['first_target_bits_mean']:.2f} / last {o['last_target_bits_mean']:.2f}"
+              f"  (first - last: mean {o['first_minus_last_mean']:.2f}, median {o['first_minus_last_median']:.2f}, "
+              f"first higher on {o['tasks_first_higher']})")
+        print(f"  EM first {o['em_first']} / last {o['em_last']}  (first only {o['em_first_only']}, "
+              f"last only {o['em_last_only']})")
     if "bm25_by_relevant_packed" in summary:
         print("\nbm25 by whether a definition chunk was packed")
         for k, g in summary["bm25_by_relevant_packed"].items():

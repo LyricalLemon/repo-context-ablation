@@ -9,10 +9,10 @@ be checked by hand; one test uses the real Qwen tokeniser.
 import pytest
 
 from rca.chunking import Chunk, fixed_windows, split_lines
-from rca.conditions import CONDITIONS, Config, build_task_prompts, mentions
+from rca.conditions import ALL_CONDITIONS, CONDITIONS, Config, build_task_prompts, mentions, pack_filler
 from rca.data.cceval import Task
 from rca.packer import count_tokens, cut_prefix, cut_snippet_end, merge_spans, pack
-from rca.prompt import plain_prompt, render_snippets
+from rca.prompt import native_prompt, plain_prompt, render_snippets, render_snippets_native
 from rca.symbols import RepoSymbols, resolve
 
 
@@ -210,6 +210,112 @@ def test_random_never_shows_the_target_name():
     assert by["bm25"]["target_in_retrieved"] == mentions("helper", by["bm25"]["context"][:by["bm25"]["retrieved_chars"]])
 
 
+# --- pilot additions (18 Dec 2026, AI-written) ---------------------------------
+
+def test_native_prompt_format():
+    """Qwen2.5-Coder report, Figure 4, left to right: one marker per line, no blank line between files."""
+    snippets = [("a.py", "x = 1"), ("b.py", "y = 2\n")]
+    p = native_prompt(snippets, "owner/repo", "c.py", "import a\n")
+    assert p == ("<|repo_name|>owner/repo\n<|file_sep|>a.py\nx = 1\n<|file_sep|>b.py\ny = 2\n"
+                 "<|file_sep|>c.py\nimport a\n")
+    assert p == "<|repo_name|>owner/repo\n" + render_snippets_native(snippets) + "<|file_sep|>c.py\nimport a\n"
+    assert native_prompt([], "o/r", "c.py", "z") == "<|repo_name|>o/r\n<|file_sep|>c.py\nz"
+
+
+def block_of(r):
+    return r["context"][r["block_offset"]:r["block_offset"] + r["retrieved_chars"]]
+
+
+def test_mvp_conditions_unchanged_by_pilot_options():
+    files = repo()
+    task, row = task_and_row(files)
+    cfg = Config(budget=200, prefix_budget=100)
+    mvp = build_task_prompts(task, row, files, W, cfg)
+    full = build_task_prompts(task, row, files, W, cfg, conditions=ALL_CONDITIONS,
+                              repo_name="o/r", native_conditions=CONDITIONS)
+    assert [r["condition"] for r in mvp] == list(CONDITIONS)
+    assert full[:4] == mvp  # same rows, same order, whatever else is built
+    assert all(r["prompt_format"] == "plain" and r["block_offset"] == 0 and r["header_tokens"] == 0 for r in mvp)
+
+
+def test_oracle_position_by_hand():
+    files = repo()
+    files["pkg/caller.py"] = "".join(f"y_{i} = util.helper(z_{i})\n" for i in range(30))
+    task, row = task_and_row(files)
+    for seed in range(10):
+        cfg = Config(budget=150, prefix_budget=100, seed=seed)
+        rows = build_task_prompts(task, row, files, W, cfg, conditions=ALL_CONDITIONS)
+        by = {r["condition"]: r for r in rows}
+        first, last, oracle = by["oracle_first"], by["oracle_last"], by["oracle"]
+        oracle_block = block_of(oracle)
+        assert block_of(first).startswith(oracle_block + "\n")   # definition farthest from the cursor
+        assert block_of(last).endswith("\n" + oracle_block)      # definition next to the current file
+        assert first["chunks"] == last["chunks"] and first["chunks"]  # identical, non-empty filler
+        assert first["filler_tokens"] == last["filler_tokens"] > 0
+        assert first["oracle_tokens"] == oracle["oracle_tokens"] == oracle["retrieved_tokens"]
+        for r in (first, last):
+            assert r["retrieved_tokens"] <= 150
+            assert r["relevant_packed"] and r["target_in_retrieved"]
+            assert 2 <= r["n_spans"] <= len(r["chunks"]) + 1  # filler spans (merged) + the definition
+            filler = block_of(r).replace(oracle_block, "")
+            assert not mentions("helper", filler)                # filler follows the random rules
+            assert not any(c.startswith("pkg/caller.py:") for c in r["chunks"])
+        # filler comes from the same shuffle as random: it is a subset of random's chunks
+        assert set(first["chunks"]) <= set(by["random"]["chunks"])
+
+
+class JoinPenaltyTokenizer:
+    """Words, plus 5 tokens for every blank line: joining two snippets costs extra,
+    so the filler first packed for the room left is too big and must shrink."""
+
+    def __call__(self, text, add_special_tokens=False):
+        return {"input_ids": list(range(len(text.split()) + 5 * text.count("\n\n")))}
+
+
+def test_pack_filler_shrinks_until_both_positions_fit():
+    jt = JoinPenaltyTokenizer()
+    files = {"f.py": numbered(40)}
+    oracle = ("o.py", "def helper(x):\n    return x\n")
+    for budget in (20, 33, 47, 60, 95):
+        f = pack_filler(jt, fixed_windows(files), files, oracle, budget)
+        for order in ([oracle] + f.snippets, f.snippets + [oracle]):
+            assert count_tokens(jt, render_snippets(order)) <= budget
+
+
+def test_native_rows_share_snippets_with_plain():
+    files = repo()
+    task, row = task_and_row(files)
+    rows = build_task_prompts(task, row, files, W, Config(budget=200, prefix_budget=100),
+                              conditions=ALL_CONDITIONS, repo_name="owner/repo", native_conditions=CONDITIONS)
+    plain = {r["condition"]: r for r in rows if r["prompt_format"] == "plain"}
+    native = {r["condition"]: r for r in rows if r["prompt_format"] == "native"}
+    assert list(native) == list(CONDITIONS) and list(plain) == list(ALL_CONDITIONS)
+    for cond, n in native.items():
+        p = plain[cond]
+        assert n["context"].startswith("<|repo_name|>owner/repo\n")
+        assert n["context"].endswith("<|file_sep|>main.py\nfrom pkg import util\n\ndef run(x):\n    return util")
+        assert n["completion"] == p["completion"] and n["chunks"] == p["chunks"]
+        assert n["block_offset"] == len("<|repo_name|>owner/repo\n") and n["header_tokens"] == 1
+        # the same snippets: re-render the native block's pieces in the plain format
+        pieces = [piece.partition("\n") for piece in block_of(n).split("<|file_sep|>")[1:]]
+        assert render_snippets([(path, text) for path, _, text in pieces]) == block_of(p) or cond == "none"
+        assert n["retrieved_tokens"] <= p["retrieved_tokens"] <= 200  # native headers are shorter
+        assert n["target_in_retrieved"] == p["target_in_retrieved"]
+
+
+def test_build_task_prompts_refuses_bad_options():
+    files = repo()
+    task, row = task_and_row(files)
+    cfg = Config(budget=200)
+    with pytest.raises(ValueError, match="unknown conditions"):
+        build_task_prompts(task, row, files, W, cfg, conditions=("oracle_middle",))
+    with pytest.raises(ValueError, match="need repo_name"):
+        build_task_prompts(task, row, files, W, cfg, native_conditions=("bm25",))
+    with pytest.raises(ValueError, match="also be built in the plain format"):
+        build_task_prompts(task, row, files, W, cfg, conditions=("none",), repo_name="o/r",
+                           native_conditions=("bm25",))
+
+
 # --- real tokeniser ----------------------------------------------------------
 
 @pytest.fixture(scope="module")
@@ -230,3 +336,12 @@ def test_qwen_budget_is_respected(qwen):
     p = pack(qwen, ranked, files, 2048)
     assert 2048 - 300 < p.tokens <= 2048
     assert p.tokens == count_tokens(qwen, render_snippets(p.snippets))
+
+
+@pytest.mark.tokenizers
+def test_qwen_native_markers_are_single_tokens(qwen):
+    """<|repo_name|> is 151663 and <|file_sep|> 151664 (Qwen2.5-Coder report, Table 2)."""
+    p = native_prompt([("a.py", "x = 1"), ("b.py", "y = 2")], "owner/repo", "c.py", "import a\n")
+    ids = qwen(p, add_special_tokens=False)["input_ids"]
+    assert ids.count(151663) == 1 and ids.count(151664) == 3
+    assert count_tokens(qwen, "<|repo_name|>owner/repo\n") == 1 + count_tokens(qwen, "owner/repo\n")

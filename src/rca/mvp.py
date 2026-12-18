@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from rca.conditions import CONDITIONS
+from rca.conditions import ALL_CONDITIONS
 from rca.generation import exact_match, first_line
 from rca.surprisal import TokenScore, span_bits
 from rca.symbols import task_target
@@ -82,6 +82,11 @@ def run_row(row: dict, *, score: Score, generate: Generate) -> tuple[dict, list[
         **{k: row[k] for k in COPY_FIELDS},
         # added to the prompts on 9 Dec 2026; None for prompt files built before
         "target_in_retrieved": row.get("target_in_retrieved"),
+        # added to the prompts on 18 Dec 2026 (pilot); None for prompt files built before
+        "prompt_format": row.get("prompt_format"),
+        "oracle_tokens": row.get("oracle_tokens"),
+        "filler_tokens": row.get("filler_tokens"),
+        "tokens_by_model": row.get("tokens_by_model"),
         "target": name,
         "line_tokens": len(scores),
         "line_bits": sum(t.bits for t in scores),
@@ -186,7 +191,7 @@ def summarise(results: list[dict]) -> dict:
 
     Descriptive only: intervals and tests belong to the statistics module.
     """
-    conditions = [c for c in CONDITIONS if any(r["condition"] == c for r in results)]
+    conditions = [c for c in ALL_CONDITIONS if any(r["condition"] == c for r in results)]
     by = {c: {r["task_id"]: r for r in results if r["condition"] == c} for c in conditions}
     out = {"conditions": {c: _group(list(by[c].values())) for c in conditions}}
 
@@ -206,6 +211,23 @@ def summarise(results: list[dict]) -> dict:
                 "em_lost": sum(by["none"][t]["em"] and not by[c][t]["em"] for t in tasks),
             }
         out["paired_vs_none"] = paired
+
+    if "oracle_first" in by and "oracle_last" in by:  # pilot control, report-only (added 18 Dec 2026)
+        first, last = by["oracle_first"], by["oracle_last"]
+        tasks = sorted(first.keys() & last.keys())
+        diffs = [first[t]["target_bits"]["bits"] - last[t]["target_bits"]["bits"] for t in tasks]
+        out["oracle_position"] = {
+            "n": len(tasks),
+            "first_target_bits_mean": _mean([first[t]["target_bits"]["bits"] for t in tasks]),
+            "last_target_bits_mean": _mean([last[t]["target_bits"]["bits"] for t in tasks]),
+            "first_minus_last_mean": _mean(diffs),
+            "first_minus_last_median": _median(diffs),
+            "tasks_first_higher": sum(d > 0 for d in diffs),
+            "em_first": sum(first[t]["em"] for t in tasks),
+            "em_last": sum(last[t]["em"] for t in tasks),
+            "em_first_only": sum(first[t]["em"] and not last[t]["em"] for t in tasks),
+            "em_last_only": sum(last[t]["em"] and not first[t]["em"] for t in tasks),
+        }
 
     if "bm25" in by:
         rows = list(by["bm25"].values())

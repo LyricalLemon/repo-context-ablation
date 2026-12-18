@@ -123,3 +123,26 @@ def test_load_gates_rejects_missing_keys_and_other_cursors(tmp_path):
     p.write_text(text.replace('cursor = "backed_up"', 'cursor = "standard"'))
     with pytest.raises(ValueError, match="backed-up"):
         load_gates(p)
+
+
+# --- formats (added 18 Dec 2026, AI-written) -----------------------------------
+
+def run_meta(fmt=None, model="qwen"):
+    config = {"model": model}
+    if fmt is not None:
+        config["prompt_format"] = fmt
+    return {"config": config}
+
+
+def test_check_run_formats():
+    from rca.gates import check_run_formats
+
+    check_run_formats(run_meta("plain"))
+    check_run_formats(run_meta())                                  # runs from before the pilot
+    check_run_formats(run_meta("plain"), run_meta("native"))
+    with pytest.raises(ValueError, match="main run uses the native format"):
+        check_run_formats(run_meta("native"))
+    with pytest.raises(ValueError, match="--native run uses the plain format"):
+        check_run_formats(run_meta("plain"), run_meta("plain"))
+    with pytest.raises(ValueError, match="different models"):
+        check_run_formats(run_meta("plain"), run_meta("native", model="gemma"))

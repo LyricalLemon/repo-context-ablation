@@ -103,6 +103,21 @@ def gate_no_context(rows: list[dict], cfg: dict) -> dict:
     }
 
 
+def check_run_formats(plain_meta: dict, native_meta: dict | None = None) -> None:
+    """The main run must use the plain format and the --native run the native one
+    (added 18 Dec 2026, also AI-written). Runs from before the pilot recorded
+    "plain" in their config, so they pass as plain."""
+    fmt = plain_meta["config"].get("prompt_format", "plain")
+    if fmt != "plain":
+        raise ValueError(f"the main run uses the {fmt} format; gates 1 and 2 are judged on the plain format")
+    if native_meta is not None:
+        nfmt = native_meta["config"].get("prompt_format", "plain")
+        if nfmt != "native":
+            raise ValueError(f"the --native run uses the {nfmt} format, not native")
+        if native_meta["config"]["model"] != plain_meta["config"]["model"]:
+            raise ValueError("the plain and native runs use different models")
+
+
 def gate_format(plain_rows: list[dict], native_rows: list[dict], cfg: dict) -> dict:
     """Gate 3 (Qwen): native format only if it beats plain by the margin in every listed condition."""
     m = cfg["format"]

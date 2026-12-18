@@ -24,6 +24,26 @@ def git_state() -> dict:
     return {"commit": run("rev-parse", "HEAD"), "dirty": bool(run("status", "--porcelain"))}
 
 
+def committed_file(path: str | Path, repo: str | Path = REPO_ROOT) -> dict:
+    """Whether `path` is tracked and unchanged since the last commit, and the
+    last commit that touched it. Added 18 Dec 2026 (AI-written): the pilot
+    sample may only be drawn once the gate margins are committed.
+
+    Returns {"committed": bool, "commit": hash or "", "date": ISO date or ""}.
+    """
+    path = Path(path).resolve()
+
+    def run(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True)
+
+    tracked = run("ls-files", "--error-unmatch", "--", str(path)).returncode == 0
+    clean = tracked and run("status", "--porcelain", "--", str(path)).stdout.strip() == ""
+    log = run("log", "-1", "--format=%H %cI", "--", str(path)).stdout.split() if tracked else []
+    return {"committed": clean,
+            "commit": log[0] if log else "",
+            "date": log[1] if len(log) > 1 else ""}
+
+
 def run_dir(experiment: str, label: str) -> Path:
     root = Path(os.environ.get("FYP", ".")) / "runs" / experiment
     host = socket.gethostname().split(".")[0]

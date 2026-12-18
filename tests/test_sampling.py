@@ -104,3 +104,45 @@ def test_qwen_merges_closing_paren_into_dot(qwen):
 @pytest.mark.tokenizers
 def test_qwen_name_receiver_does_not_straddle(qwen):
     assert not first_token_straddles(qwen, *backed_up_cursor("z = obj.", "method()"))
+
+
+# --- pilot additions (18 Dec 2026, AI-written) ---------------------------------
+
+def test_exclude_repos_removes_whole_repos():
+    s = sample_one_per_repo(ROWS, 8, seed=0, exclude_repos={"r8", "r9"})
+    assert {r["repo_id"] for r in s} == {f"r{r}" for r in range(8)}  # all that remain
+
+
+def test_exclusion_is_the_same_as_removing_the_rows():
+    excluded = {"r2", "r5", "r7"}
+    kept = [r for r in ROWS if r["repo_id"] not in excluded]
+    for seed in range(5):
+        assert (sample_one_per_repo(ROWS, 5, seed, exclude_repos=excluded)
+                == sample_one_per_repo(kept, 5, seed))
+
+
+def test_too_few_repos_after_exclusion_raises():
+    with pytest.raises(ValueError, match="only 8 repositories"):
+        sample_one_per_repo(ROWS, 9, seed=0, exclude_repos=["r0", "r1"])
+
+
+def test_committed_file(tmp_path):
+    import subprocess
+
+    from rca.runlog import committed_file
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                       cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q")
+    f = tmp_path / "gates.toml"
+    f.write_text("seed = 1\n")
+    assert committed_file(f, tmp_path)["committed"] is False   # untracked
+    git("add", "gates.toml")
+    assert committed_file(f, tmp_path)["committed"] is False   # staged, not committed
+    git("commit", "-q", "-m", "margins")
+    state = committed_file(f, tmp_path)
+    assert state["committed"] is True and len(state["commit"]) == 40 and state["date"]
+    f.write_text("seed = 2\n")
+    assert committed_file(f, tmp_path)["committed"] is False   # changed since the commit

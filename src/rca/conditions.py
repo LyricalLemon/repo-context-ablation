@@ -22,6 +22,20 @@ The current file is never indexed (decision of 22 Nov 2026).
 
 Every row records `target_in_retrieved`: whether its retrieved block mentions
 the target name as a whole word (added 9 Dec 2026, also AI-written).
+
+Pilot additions (18 Dec 2026, also AI-written; decisions by Noah Dias):
+
+- oracle_first / oracle_last: the definition plus random filler, with the
+  definition at the start of the block (farthest from the cursor) or at the
+  end (next to the current file). The filler follows the random rules and the
+  same shuffle, and is packed so that the whole block fits the budget in
+  either position; it is identical in both. Only position changes.
+- Native rows: with `repo_name`, the conditions in `native_conditions` are
+  also rendered in Qwen's native format (rca.prompt.native_prompt) from the
+  same snippets as their plain rows, so only the format changes. The
+  "<|repo_name|>" line is a fixed header (`header_tokens`), not retrieved code.
+- Rows also record `prompt_format`, `block_offset` (where the retrieved block
+  starts in the context), `header_tokens`, `oracle_tokens` and `filler_tokens`.
 """
 
 import random
@@ -31,10 +45,20 @@ from dataclasses import asdict, dataclass
 from rca.bm25 import BM25Index, code_tokens
 from rca.chunking import fixed_windows, split_lines
 from rca.packer import count_tokens, cut_prefix, cut_snippet_end, pack
-from rca.prompt import backed_up_cursor, plain_prompt, render_snippets
+from rca.prompt import (
+    backed_up_cursor,
+    native_header,
+    native_prompt,
+    plain_prompt,
+    render_snippets,
+    render_snippets_native,
+)
 from rca.symbols import DefSite, is_relevant, oracle_snippet, task_target
 
 CONDITIONS = ("none", "random", "bm25", "oracle")
+PILOT_CONDITIONS = ("oracle_first", "oracle_last")
+ALL_CONDITIONS = CONDITIONS + PILOT_CONDITIONS
+ORACLE_CONDITIONS = ("oracle",) + PILOT_CONDITIONS
 
 
 @dataclass(frozen=True)
@@ -56,10 +80,35 @@ def mentions(name: str, text: str) -> bool:
     return re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", text) is not None
 
 
-def build_task_prompts(task, row: dict, files: dict[str, str], tokenizer, cfg: Config) -> list[dict]:
+def pack_filler(tokenizer, shuffled, files: dict[str, str], oracle: tuple[str, str], budget: int):
+    """Random filler for the oracle-position conditions: packed so that the
+    block with the definition at either end fits `budget`. Returns the Packed
+    filler; its snippets are the same whichever end the definition takes."""
+    room = budget - count_tokens(tokenizer, render_snippets([oracle])) - 1  # 1 for the join
+    while True:
+        filler = pack(tokenizer, shuffled, files, room)
+        worst = max(count_tokens(tokenizer, render_snippets(order))
+                    for order in ([oracle] + filler.snippets, filler.snippets + [oracle]))
+        if worst <= budget:
+            return filler
+        room -= worst - budget  # tokenisation across a join added tokens; shrink and repack
+
+
+def build_task_prompts(task, row: dict, files: dict[str, str], tokenizer, cfg: Config,
+                       conditions: tuple[str, ...] = CONDITIONS, repo_name: str | None = None,
+                       native_conditions: tuple[str, ...] = ()) -> list[dict]:
     """One row per condition for `task` (an rca.data.cceval.Task), whose
     definition sites are in `row` (a definitions / sample row) and whose
-    repository files are `files`."""
+    repository files are `files`: plain rows for `conditions`, then native
+    rows for `native_conditions` (which needs `repo_name`)."""
+    unknown = set(conditions) - set(ALL_CONDITIONS)
+    if unknown:
+        raise ValueError(f"unknown conditions: {sorted(unknown)}")
+    if native_conditions and repo_name is None:
+        raise ValueError("native rows need repo_name")
+    if set(native_conditions) - set(conditions):
+        raise ValueError("native conditions must also be built in the plain format (they share snippets)")
+
     context, completion = backed_up_cursor(task.prompt, task.groundtruth)
     prefix, prefix_dropped, mid_line = cut_prefix(tokenizer, context, cfg.prefix_budget)
 
@@ -81,45 +130,65 @@ def build_task_prompts(task, row: dict, files: dict[str, str], tokenizer, cfg: C
 
     oracle_path, oracle_text = oracle_snippet(DefSite.from_dict(row["primary"]), files)
     oracle_text, oracle_dropped = cut_snippet_end(tokenizer, oracle_path, oracle_text, cfg.budget)
+    oracle = (oracle_path, oracle_text)
 
-    packed = {
-        "random": pack(tokenizer, shuffled, files, cfg.budget),
-        "bm25": pack(tokenizer, bm25_ranked, files, cfg.budget),
-    }
+    # cond -> (snippets in prompt order, chunk ids, spans, chunks skipped, filler tokens)
+    picked = {"none": ([], [], 0, 0, None), "oracle": ([oracle], [], 1, 0, None)}
+    for cond, ranked in (("random", shuffled), ("bm25", bm25_ranked)):
+        p = pack(tokenizer, ranked, files, cfg.budget)
+        picked[cond] = (p.snippets, p.chunk_ids, len(p.spans), p.skipped, None)
+    if any(c in PILOT_CONDITIONS for c in conditions):
+        f = pack_filler(tokenizer, shuffled, files, oracle, cfg.budget)
+        filler_tokens = count_tokens(tokenizer, render_snippets(f.snippets))
+        picked["oracle_first"] = ([oracle] + f.snippets, f.chunk_ids, len(f.spans) + 1, f.skipped, filler_tokens)
+        picked["oracle_last"] = (f.snippets + [oracle], f.chunk_ids, len(f.spans) + 1, f.skipped, filler_tokens)
+    oracle_tokens = count_tokens(tokenizer, render_snippets([oracle]))
     prefix_tokens = count_tokens(tokenizer, prefix)
+
     rows = []
-    for cond in CONDITIONS:
-        if cond in packed:
-            p = packed[cond]
-            snippets, chunk_ids, n_spans, skipped = p.snippets, p.chunk_ids, len(p.spans), p.skipped
-        elif cond == "oracle":
-            snippets, chunk_ids, n_spans, skipped = [(oracle_path, oracle_text)], [], 1, 0
-        else:
-            snippets, chunk_ids, n_spans, skipped = [], [], 0, 0
-        block = render_snippets(snippets) if snippets else ""
-        prompt = plain_prompt(snippets, task.file, prefix)
-        rows.append({
-            "task_id": task.task_id,
-            "repo_id": task.repo_id,
-            "file": task.file,
-            "condition": cond,
-            "context": prompt,
-            "completion": completion,
-            "retrieved_tokens": count_tokens(tokenizer, block),
-            "retrieved_chars": len(block),
-            "prefix_tokens": prefix_tokens,
-            "prefix_chars": len(prefix),
-            "context_tokens": count_tokens(tokenizer, prompt),
-            "prefix_lines_dropped": prefix_dropped,
-            "prefix_mid_line": mid_line,
-            "chunks": chunk_ids,
-            "n_spans": n_spans,
-            "n_skipped": skipped,
-            "relevant_packed": (cond == "oracle") or any(c in relevant_ids for c in chunk_ids),
-            "first_relevant_rank": (min(rel_ranks) if rel_ranks else None) if cond == "bm25" else None,
-            "target_in_retrieved": mentions(target, block),
-            "n_relevant": len(relevant_ids),
-            "n_chunks": len(chunks),
-            "oracle_lines_dropped": oracle_dropped if cond == "oracle" else None,
-        })
+    for fmt, conds in (("plain", conditions), ("native", native_conditions)):
+        for cond in conds:
+            snippets, chunk_ids, n_spans, skipped, filler_tokens = picked[cond]
+            if fmt == "plain":
+                header = ""
+                block = render_snippets(snippets) if snippets else ""
+                prompt = plain_prompt(snippets, task.file, prefix)
+            else:
+                header = native_header(repo_name)
+                block = render_snippets_native(snippets)
+                prompt = native_prompt(snippets, repo_name, task.file, prefix)
+            retrieved_tokens = count_tokens(tokenizer, block)
+            if retrieved_tokens > cfg.budget:
+                raise ValueError(f"{task.task_id} {cond} ({fmt}): {retrieved_tokens} retrieved tokens "
+                                 f"over the budget of {cfg.budget}")
+            is_oracle = cond in ORACLE_CONDITIONS
+            rows.append({
+                "task_id": task.task_id,
+                "repo_id": task.repo_id,
+                "file": task.file,
+                "condition": cond,
+                "context": prompt,
+                "completion": completion,
+                "retrieved_tokens": retrieved_tokens,
+                "retrieved_chars": len(block),
+                "prefix_tokens": prefix_tokens,
+                "prefix_chars": len(prefix),
+                "context_tokens": count_tokens(tokenizer, prompt),
+                "prefix_lines_dropped": prefix_dropped,
+                "prefix_mid_line": mid_line,
+                "chunks": chunk_ids,
+                "n_spans": n_spans,
+                "n_skipped": skipped,
+                "relevant_packed": is_oracle or any(c in relevant_ids for c in chunk_ids),
+                "first_relevant_rank": (min(rel_ranks) if rel_ranks else None) if cond == "bm25" else None,
+                "target_in_retrieved": mentions(target, block),
+                "n_relevant": len(relevant_ids),
+                "n_chunks": len(chunks),
+                "oracle_lines_dropped": oracle_dropped if is_oracle else None,
+                "prompt_format": fmt,
+                "block_offset": len(header),
+                "header_tokens": count_tokens(tokenizer, header) if header else 0,
+                "oracle_tokens": oracle_tokens if is_oracle else None,
+                "filler_tokens": filler_tokens,
+            })
     return rows
