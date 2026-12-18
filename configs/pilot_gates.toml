@@ -1,0 +1,67 @@
+# Pilot gates: margins fixed before the pilot runs.
+# AI-written (Claude Code, 9 Dec 2026) from margins chosen by Noah Dias on
+# 9 Dec 2026; disclosed in the AI-use log. rca.gates reads these numbers, and
+# scripts/check_gates.py applies them to a run.
+#
+# Disclosure. Before these margins were set, the MVP had been run (Qwen2.5-Coder-7B,
+# 50 tasks, run 2026-12-09_171047_otter142_qwen). The pilot therefore uses a
+# fresh sample from repositories that were not in the MVP (see [sample]), and the
+# MVP's 50 tasks are a development set, reported as such. The margins were
+# derived from each gate's purpose and from the task count, not tuned to the
+# MVP's numbers. Gate 2's choice of cursor was made after seeing MVP finding 1
+# (see [no_context]).
+#
+# Margins are percentages of the pilot's tasks, compared in whole numbers
+# (count * 100 >= pct * n), so a result exactly on a margin passes. With
+# 50 tasks, one task is 2 points.
+#
+# If gate 1 or 2 fails for a model (synopsis, risk table): fix the prompt format
+# first; then switch to RepoEval, or replace the model.
+
+n_tasks = 50
+decided = "2026-12-09"
+decided_by = "Noah Dias"
+
+[sample]
+# One task per repository (rca.sampling), drawn only from repositories that are
+# not in the MVP sample, with the MVP's eligibility rule: the definition
+# resolves uniquely and the first answer token does not straddle the
+# backed-up cursor under either tokeniser.
+exclude_sample = "mvp_sample"
+seed = 1
+
+[oracle]
+# Gate 1, per model: the oracle clearly beats no context. If even the true
+# definition cannot clear this, effects of the five factors, which all sit
+# below the oracle, cannot be detected.
+# EM: 10 points is five times the 2-point effect the main study is sized for.
+min_em_gain_pct = 10
+# Bits: the oracle lowers the ".name" bits on at least 70% of tasks
+# (35 of 50; the one-sided sign test's 5% line is 32 of 50).
+min_tasks_lower_pct = 70
+
+[no_context]
+# Gate 2, per model: the no-context score is clearly above zero. 6% (3 of 50)
+# is about double the ~3% at which Wu et al. (2026) dropped models from
+# CrossCodeEval.
+# Measured from the backed-up cursor ("em"), the measurement cursor of this
+# study. The benchmark-cursor score ("em_standard") is reported beside it but
+# not gated, because the MVP showed it is a tokenisation artefact for Qwen
+# (its prompt ends on a lone "." token that Qwen normally merges into the name).
+# This choice was made after seeing that finding.
+min_em_pct = 6
+cursor = "backed_up"
+
+[format]
+# Gate 3, Qwen only: native <|repo_name|>/<|file_sep|> format against the plain
+# "# file:" format. Plain is the default, because one format for both models
+# keeps format separate from model in H3. Native is used for Qwen only if it
+# beats plain by at least this many points of EM in every condition listed.
+min_em_gain_pct = 6
+conditions = ["bm25", "oracle"]
+
+[oracle_position]
+# Not a gate: the pilot also places the oracle definition at the start and at
+# the end of the retrieved block, and reports the difference. No decision
+# depends on it; the packer keeps the best-ranked span nearest the cursor.
+report_only = true
