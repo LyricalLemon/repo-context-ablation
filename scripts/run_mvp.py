@@ -1,7 +1,8 @@
 """Run one model on every prompt of a prompt file: surprisal, greedy generation and exact match.
 
 AI-written (Claude Code, 9 Dec 2026; --experiment and shared prompt files added
-18 Dec 2026 for the pilot), disclosed in the AI-use log.
+18 Dec 2026 for the pilot; models with an identical tokeniser added 21 Dec 2026),
+disclosed in the AI-use log.
 See rca.mvp for what is measured on each row.
 
 Usage (lab machine with a 20 GB GPU, otter133 to otter162, inside the rca environment):
@@ -11,6 +12,11 @@ Usage (lab machine with a 20 GB GPU, otter133 to otter162, inside the rca enviro
 
     # Pilot: the plain file serves both models (its meta's for_models), the native file Qwen only
     python scripts/run_mvp.py --model gemma --experiment pilot --prompts $FYP/data/cceval/pilot_prompts_plain.jsonl
+
+    # A model not in for_models may use the file only if its tokeniser files are identical
+    # to the budget tokeniser's, and every row's context recounts to the same number of
+    # tokens (Qwen2.5-7B base on the Qwen2.5-Coder prompts). meta.json records both checks.
+    python scripts/run_mvp.py --model qwen_base --experiment pilot --prompts $FYP/data/cceval/pilot_prompts_plain.jsonl
 
 Output: $FYP/runs/<experiment>/<time>_<host>_<model>/ with
     meta.json       config, model and revision, git commit, prompts file and its sha256
@@ -30,8 +36,8 @@ from pathlib import Path
 import torch
 
 from rca.generation import greedy_continuation
-from rca.models import get_spec, load_model, load_tokenizer
-from rca.mvp import check_resume, prune_for_resume, run_row, summarise
+from rca.models import MODELS, get_spec, load_model, load_tokenizer, same_tokenizer, tokenizer_fingerprint
+from rca.mvp import check_resume, check_shared_counts, prune_for_resume, run_row, summarise
 from rca.runlog import JsonlWriter, git_state, run_dir, run_metadata, write_json
 from rca.surprisal import score_completion
 
@@ -45,7 +51,7 @@ def sha256(path: Path) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--model", required=True, choices=["gemma", "qwen"])
+    ap.add_argument("--model", required=True, choices=sorted(MODELS))
     ap.add_argument("--experiment", default="mvp", help="run folder group under $FYP/runs/ (mvp, pilot)")
     ap.add_argument("--prompts", help="prompt file (default: $FYP/data/cceval/mvp_prompts_<model>.jsonl)")
     ap.add_argument("--limit", type=int, help="only the first N tasks (all their conditions)")
@@ -59,10 +65,13 @@ def main() -> int:
     prompts_meta = json.loads(prompts.with_name(prompts.stem + "_meta.json").read_text())
     pconf = prompts_meta["config"]
     for_models = pconf.get("for_models", [pconf["model"]])  # MVP files: only the budget tokeniser's model
+    shared_tokenizer = None  # set when the model runs on another model's file through an identical tokeniser
     if args.model not in for_models:
-        print(f"{prompts.name} is for {for_models} (budget counted with the {pconf['model']} tokeniser), "
-              f"not {args.model}", file=sys.stderr)
-        return 1
+        if not same_tokenizer(args.model, pconf["model"]):
+            print(f"{prompts.name} is for {for_models} (budget counted with the {pconf['model']} tokeniser), "
+                  f"not {args.model}, whose tokeniser differs", file=sys.stderr)
+            return 1
+        shared_tokenizer = pconf["model"]
     prompt_format = pconf.get("prompt_format", "plain")
     prompts_sha = sha256(prompts)
 
@@ -70,6 +79,15 @@ def main() -> int:
     if args.limit:
         keep = list(dict.fromkeys(r["task_id"] for r in rows))[:args.limit]
         rows = [r for r in rows if r["task_id"] in set(keep)]
+
+    if shared_tokenizer:
+        try:
+            check_shared_counts(rows, load_tokenizer(args.model))
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 1
+        print(f"{args.model}: tokeniser files identical to {shared_tokenizer}'s, "
+              f"and all {len(rows)} contexts recount to the file's token counts")
 
     spec = get_spec(args.model)
     git = git_state()
@@ -100,6 +118,8 @@ def main() -> int:
             "check_logits_to_keep": args.check_logits_to_keep,
             "experiment": args.experiment, "budget_tokenizer": pconf["model"],
             "decoding": "greedy", "target_span": "dot_name", "prompt_format": prompt_format,
+            "shared_tokenizer": shared_tokenizer,
+            "tokenizer_fingerprint": tokenizer_fingerprint(args.model),
         }
         write_json(out / "meta.json", run_metadata(config, spec, seed=SEED))
         done = set()

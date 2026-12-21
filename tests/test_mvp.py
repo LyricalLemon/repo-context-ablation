@@ -16,6 +16,7 @@ import pytest
 from rca.generation import first_line
 from rca.mvp import (
     check_resume,
+    check_shared_counts,
     prune_for_resume,
     run_row,
     split_completion,
@@ -250,9 +251,24 @@ def test_run_row_copies_pilot_fields():
     assert old["prompt_format"] is None and old["tokens_by_model"] is None
 
 
+class CharTokenizer:
+    """One token per character."""
+    def __call__(self, text, add_special_tokens=True):
+        return {"input_ids": list(range(len(text)))}
+
+
+def test_check_shared_counts():
+    rows = [{"task_id": "t1", "condition": "none", "context": "abc", "context_tokens": 3},
+            {"task_id": "t1", "condition": "oracle", "context": "abcdef", "context_tokens": 6}]
+    check_shared_counts(rows, CharTokenizer())
+    rows[1]["context_tokens"] = 5
+    with pytest.raises(ValueError, match="t1 oracle: this tokeniser counts 6 context tokens, the prompt file 5"):
+        check_shared_counts(rows, CharTokenizer())
+
+
 # --- the real MVP prompts under the real tokeniser ---------------------------
 
-@pytest.fixture(scope="module", params=["qwen", "gemma"])
+@pytest.fixture(scope="module", params=["qwen", "gemma", "qwen_base"])
 def tok(request):
     from rca.models import load_tokenizer
 

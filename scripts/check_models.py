@@ -7,6 +7,7 @@ Usage (lab machine, inside the rca environment):
     python scripts/check_models.py smoke   # GPU and library check
     python scripts/check_models.py gemma   # load test for Gemma 4 E4B
     python scripts/check_models.py qwen    # load test for Qwen2.5-Coder-7B
+    python scripts/check_models.py qwen_base   # load test for Qwen2.5-7B base (added 21 Dec 2026)
 
 Each model check loads the pinned revision from the local cache only
 (no network), in bfloat16, and records GPU memory, whether a text-only
@@ -30,6 +31,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer  # noqa: E402
 MODELS = {
     "gemma": ("google/gemma-4-E4B", "11b8250ef59eb3ebc5dae7b21144d7b84f2c06dd"),
     "qwen": ("Qwen/Qwen2.5-Coder-7B", "0396a76181e127dfc13e5c5ec48a8cee09938b02"),
+    "qwen_base": ("Qwen/Qwen2.5-7B", "d149729398750b98c0af14eb82c78cfe92750796"),
 }
 
 PROMPT = (

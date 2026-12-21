@@ -1,8 +1,8 @@
-<!-- AI-written (Claude Code, 9 Dec 2026; refreshed 18 Dec 2026), reviewed by Noah Dias; disclosed in the AI-use log. -->
+<!-- AI-written (Claude Code, 9 Dec 2026; refreshed 18 and 21 Dec 2026), reviewed by Noah Dias; disclosed in the AI-use log. -->
 
 # CLAUDE.md
 
-COM3001 final year project (University of Surrey, supervisor Dany Varghese): a controlled ablation of repository-level retrieval for code completion, measured by exact match and per-token surprisal on Gemma 4 E4B and Qwen2.5-Coder-7B. Hypotheses H1 to H4 follow the synopsis (H1 graph expansion, H2 token classes, H3 general vs code model, H4 memorisation).
+COM3001 final year project (University of Surrey, supervisor Dany Varghese): a controlled ablation of repository-level retrieval for code completion, measured by exact match and per-token surprisal on Gemma 4 E4B and Qwen2.5-Coder-7B, with Qwen2.5-7B base added on 21 Dec 2026 as the matched general model (synopsis feedback; decision with the supervisor pending). Hypotheses H1 to H4 follow the synopsis (H1 graph expansion, H2 token classes, H3 general vs code model, H4 memorisation).
 
 Full context lives outside the repository: `$FYP/build_brief.md` (practical facts), `$FYP/synopsis.docx` (research design) and `$FYP/logs/daily/` (decisions with reasons, newest last). Read the latest daily log before starting work. `$FYP` is `/vol/research/Noah_Dias_FYP`.
 
@@ -20,13 +20,13 @@ Full context lives outside the repository: `$FYP/build_brief.md` (practical fact
 - **Model runs need a 20 GB card: otter133 to otter162 (otter142 so far).** otter01 to otter132 have 16 GB, so on those (including otter42) do CPU work only. Check `hostname` before loading a model.
 - Environment: `rca` alias (activates `$FYP/envs/rca` and changes to the repository). The lab image aliases `python` to the system Python; `rca` removes that alias, and `python3` also works.
 - Storage: code here (home, 25 GB quota); weights (`HF_HOME`), venv, data, indexes and run outputs on `$FYP` (100 GB, budget by `df`).
-- Models load from the local cache only, at pinned revisions in `rca.models.MODELS` (`gemma`, `qwen`). Loading takes about 2 minutes, so load once per run.
+- Models load from the local cache only, at pinned revisions in `rca.models.MODELS` (`gemma`, `qwen`, `qwen_base`). Loading takes about 2 minutes, so load once per run.
 
 ## Tests
 
 ```bash
-python -m pytest                                    # all 187 tests (lab machine)
-python -m pytest -m "not tokenizers and not data"   # 168 tests needing neither cached tokenisers nor $FYP/data
+python -m pytest                                    # all 204 tests (lab machine)
+python -m pytest -m "not tokenizers and not data"   # 177 tests needing neither cached tokenisers nor $FYP/data
 ```
 
 `bm25s` (in `requirements-dev.txt`) is a test-only reference for BM25; the pipeline must never import it.
@@ -46,7 +46,7 @@ python -m pytest -m "not tokenizers and not data"   # 168 tests needing neither 
 | `prompt.py` | Plain prompt format (`# file: <path>` headers), Qwen's native format (`<\|repo_name\|>`, `<\|file_sep\|>`), and `backed_up_cursor` |
 | `surprisal.py` | Teacher-forced surprisal per token, with the boundary and straddle rules |
 | `generation.py` | Greedy next line and exact match |
-| `models.py` | Pinned model registry and loaders |
+| `models.py` | Pinned model registry and loaders; `tokenizer_fingerprint` and `same_tokenizer` compare tokeniser files |
 | `mvp.py` | Per-row scoring (surprisal, greedy generation, exact match), resuming and the summary, for MVP and pilot runs |
 | `gates.py` | Pilot gates: applies the margins in `configs/pilot_gates.toml` |
 | `runlog.py` | Run folders under `$FYP/runs/<experiment>/` with `meta.json` and JSONL; `committed_file` |
@@ -62,8 +62,8 @@ python -m pytest -m "not tokenizers and not data"   # 168 tests needing neither 
 - **Equal budgets:** every condition gets the same retrieved-token budget (MVP: 2,048 retrieved, prefix cut to 2,048). Count tokens on the rendered text, as the packer does. Never compare settings at unequal budgets.
 - The current file is never in the retrieval index, because the rest of it contains the answer.
 - Random context leaves out chunks that hold the definition, and chunks whose text or path mentions the target name (9 Dec). The oracle-position filler follows the same rules.
-- Pilot prompts: one plain file serves both models (budget counted with Qwen's tokeniser; Gemma's counts in `tokens_by_model`, about 4 to 37% higher for the same text); the native file is Qwen only and re-renders the plain rows' snippets. `for_models` in the prompts meta says which models may run a file.
-- Surprisal: use `logits_to_keep` and `log_softmax` in float64 on the kept rows (both checked 20 Nov). Gemma adds `<bos>`; Qwen adds no start token.
+- Pilot prompts: one plain file serves both models (budget counted with Qwen's tokeniser; Gemma's counts in `tokens_by_model`, about 4 to 37% higher for the same text); the native file is Qwen only and re-renders the plain rows' snippets. `for_models` in the prompts meta says which models may run a file. Another model may run it only if `same_tokenizer` holds and every context recounts to the file's number (`rca.mvp.check_shared_counts`); `qwen_base` runs the Qwen files this way.
+- Surprisal: use `logits_to_keep` and `log_softmax` in float64 on the kept rows (both checked 20 Nov). Gemma adds `<bos>`; Qwen (Coder and base) adds no start token.
 - Cross-model comparisons use summed bits over a whole identifier, never per-token figures. The span rule across tokenisers is still open.
 - Every run records config, model, revision, seed, git commit and host through `rca.runlog`.
 - Data ethics: `.py` files only at a fixed commit, no git history, no author names or emails, permissive licences only. Never commit data, weights, logs, tokens or `runs/` (see `.gitignore`).

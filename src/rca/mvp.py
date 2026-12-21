@@ -1,6 +1,7 @@
 """MVP run: surprisal and greedy generation for each prompt row, and a summary.
 
-AI-written (Claude Code, 9 Dec 2026), disclosed in the AI-use log.
+AI-written (Claude Code, 9 Dec 2026; check_shared_counts added 21 Dec 2026),
+disclosed in the AI-use log.
 scripts/run_mvp.py loads the model and calls these; they take the model only
 through the `score` and `generate` functions passed in, so they run on CPU in
 the tests.
@@ -30,6 +31,7 @@ from typing import Callable
 
 from rca.conditions import ALL_CONDITIONS
 from rca.generation import exact_match, first_line
+from rca.packer import count_tokens
 from rca.surprisal import TokenScore, span_bits
 from rca.symbols import task_target
 
@@ -42,6 +44,21 @@ COPY_FIELDS = (
 
 Score = Callable[[str, str], list[TokenScore]]
 Generate = Callable[[str], str]
+
+
+def check_shared_counts(rows: list[dict], tokenizer) -> None:
+    """Raise unless `tokenizer` counts every row's whole context (retrieved block and
+    prefix together) exactly as the prompt file recorded it.
+
+    Used when a model runs on a prompt file built for another model with identical
+    tokeniser files (Qwen2.5-7B base on Qwen2.5-Coder's prompts): the budgets then
+    hold for it too. A second check, by counting rather than by file hashes.
+    """
+    for r in rows:
+        n = count_tokens(tokenizer, r["context"])
+        if n != r["context_tokens"]:
+            raise ValueError(f"{r['task_id']} {r['condition']}: this tokeniser counts {n} context tokens, "
+                             f"the prompt file {r['context_tokens']}")
 
 
 def split_completion(completion: str) -> str:

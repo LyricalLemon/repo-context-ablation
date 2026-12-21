@@ -98,7 +98,7 @@ def test_hello_tasks_are_well_formed():
 
 # --- real tokenisers ---------------------------------------------------------
 
-@pytest.fixture(scope="module", params=["gemma", "qwen"])
+@pytest.fixture(scope="module", params=["gemma", "qwen", "qwen_base"])
 def tok(request):
     from rca.models import load_tokenizer
 
@@ -138,7 +138,7 @@ def test_straddling_token_is_kept_and_flagged(tok):
 @pytest.mark.tokenizers
 def test_empty_context_without_start_token_raises(tok):
     model = OneBitModel(len(tok))
-    if tok.key == "qwen":
+    if tok.key in ("qwen", "qwen_base"):
         with pytest.raises(ValueError, match="no prediction"):
             score_completion(model, tok, "", "x = 1\n")
     else:  # Gemma adds <bos>, so the first token does get a prediction
