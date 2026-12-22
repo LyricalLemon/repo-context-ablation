@@ -124,6 +124,17 @@ def test_run_row_exact_match_ignores_surrounding_whitespace():
     assert result["em"] and result["em_standard"]
 
 
+def test_run_row_without_the_benchmark_cursor():
+    """Added 22 Dec 2026: one generation, and None (not False) for what was not measured."""
+    calls = []
+    tokens = lambda c, comp: fake_tokens(comp, [".concatenate", "(a)\n"], [1.0, 1.0])
+    result, _ = run_row(make_row(), score=tokens, generate=lambda p: calls.append(p) or ".concatenate(a)\n",
+                        standard_cursor=False)
+    assert calls == ["x = numpy"] and result["em"] is True
+    assert result["em_standard"] is result["generated_standard"] is result["generated_standard_raw"] is None
+    assert summarise([result])["conditions"]["oracle"]["em_standard"] is None
+
+
 # --- resuming ----------------------------------------------------------------
 
 def write_lines(path: Path, rows: list[dict], tail: str = "") -> None:

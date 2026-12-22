@@ -89,7 +89,8 @@ def gate_no_context(rows: list[dict], cfg: dict) -> dict:
     none = _by_task(rows, "none")
     n = _paired(none, none, "gate 2", cfg)
     em = sum(r["em"] for r in none.values())
-    em_standard = sum(r["em_standard"] for r in none.values())
+    standard = [r["em_standard"] for r in none.values()]
+    em_standard = None if None in standard else sum(standard)  # None: not generated in this run
     m = cfg["no_context"]
     return {
         "gate": "no-context score above zero",

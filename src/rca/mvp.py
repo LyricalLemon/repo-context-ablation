@@ -1,7 +1,7 @@
 """MVP run: surprisal and greedy generation for each prompt row, and a summary.
 
-AI-written (Claude Code, 9 Dec 2026; check_shared_counts added 21 Dec 2026),
-disclosed in the AI-use log.
+AI-written (Claude Code, 9 Dec 2026; check_shared_counts added 21 Dec 2026;
+optional benchmark cursor added 22 Dec 2026), disclosed in the AI-use log.
 scripts/run_mvp.py loads the model and calls these; they take the model only
 through the `score` and `generate` functions passed in, so they run on CPU in
 the tests.
@@ -21,6 +21,9 @@ before the prompt's final dot, and `completion`, which is "." + ground truth
   cursor (context + "."), against the ground truth, for comparison with
   published CrossCodeEval figures. Both raw greedy texts are saved, so
   CrossCodeEval's own post-processing can be applied later without the GPU.
+  Off by default since 22 Dec 2026 (the fields are then None): it doubles the
+  generation, and the pilot has settled the choice of cursor. Raw text ends at
+  the first newline unless the run asks for full generation.
 """
 
 import json
@@ -41,6 +44,9 @@ COPY_FIELDS = (
     "context_tokens", "prefix_tokens", "retrieved_tokens",
     "relevant_packed", "first_relevant_rank", "n_spans",
 )
+
+MAIN_FIELDS = ("graph_tokens", "graph_holds_definition", "bm25_holds_definition", "graph_parsed",
+               "usage_ranked_by_bm25")
 
 Score = Callable[[str, str], list[TokenScore]]
 Generate = Callable[[str], str]
@@ -80,8 +86,12 @@ def target_spans(completion: str) -> dict:
     return {"name": name, "dot_name": (0, 1 + len(name)), "name_only": (1, 1 + len(name))}
 
 
-def run_row(row: dict, *, score: Score, generate: Generate) -> tuple[dict, list[dict]]:
-    """Score and generate for one prompt row. Returns (result row, token rows)."""
+def run_row(row: dict, *, score: Score, generate: Generate,
+            standard_cursor: bool = True) -> tuple[dict, list[dict]]:
+    """Score and generate for one prompt row. Returns (result row, token rows).
+
+    Without standard_cursor, nothing is generated from the benchmark's own
+    cursor and the *_standard fields are None."""
     context, completion = row["context"], row["completion"]
     groundtruth = split_completion(completion)
     spans = target_spans(completion)
@@ -91,10 +101,11 @@ def run_row(row: dict, *, score: Score, generate: Generate) -> tuple[dict, list[
     scores = score(context, completion)
     t1 = time.perf_counter()
     raw = generate(context)
-    raw_standard = generate(context + ".")
+    raw_standard = generate(context + ".") if standard_cursor else None
     t2 = time.perf_counter()
 
-    line, line_standard = first_line(raw), first_line(raw_standard)
+    line = first_line(raw)
+    line_standard = first_line(raw_standard) if standard_cursor else None
     result = {
         **{k: row[k] for k in COPY_FIELDS},
         # added to the prompts on 9 Dec 2026; None for prompt files built before
@@ -104,6 +115,8 @@ def run_row(row: dict, *, score: Score, generate: Generate) -> tuple[dict, list[
         "oracle_tokens": row.get("oracle_tokens"),
         "filler_tokens": row.get("filler_tokens"),
         "tokens_by_model": row.get("tokens_by_model"),
+        # bm25_graph and usage rows only (22 Dec 2026)
+        **{k: row[k] for k in MAIN_FIELDS if k in row},
         "target": name,
         "line_tokens": len(scores),
         "line_bits": sum(t.bits for t in scores),
@@ -113,7 +126,7 @@ def run_row(row: dict, *, score: Score, generate: Generate) -> tuple[dict, list[
         "generated": line,
         "em": exact_match(line, completion.rstrip("\n")),
         "generated_standard": line_standard,
-        "em_standard": exact_match(line_standard, groundtruth),
+        "em_standard": exact_match(line_standard, groundtruth) if standard_cursor else None,
         "generated_raw": raw,
         "generated_standard_raw": raw_standard,
         "seconds_score": round(t1 - t0, 3),
@@ -164,7 +177,8 @@ def prune_for_resume(run: Path) -> set[tuple[str, str]]:
     return done
 
 
-def check_resume(meta: dict, *, prompts_sha256: str, model: str, max_new_tokens: int, commit: str) -> None:
+def check_resume(meta: dict, *, prompts_sha256: str, model: str, max_new_tokens: int, commit: str,
+                 settings: dict | None = None) -> None:
     """Refuse to resume a run whose inputs or code differ from this one."""
     cfg = meta["config"]
     problems = []
@@ -176,6 +190,9 @@ def check_resume(meta: dict, *, prompts_sha256: str, model: str, max_new_tokens:
         problems.append(f"the run used max_new_tokens {cfg['max_new_tokens']}, not {max_new_tokens}")
     if meta["git"]["commit"] != commit:
         problems.append(f"the run started at commit {meta['git']['commit'][:7]}, now at {commit[:7]}")
+    for k, v in (settings or {}).items():
+        if cfg.get(k) != v:
+            problems.append(f"the run used {k} {cfg.get(k)!r}, not {v!r}")
     if problems:
         raise ValueError("cannot resume: " + "; ".join(problems))
 
@@ -195,7 +212,8 @@ def _group(rows: list[dict]) -> dict:
     return {
         "n": len(rows),
         "em": sum(r["em"] for r in rows),
-        "em_standard": sum(r["em_standard"] for r in rows),
+        "em_standard": (None if any(r["em_standard"] is None for r in rows)
+                        else sum(r["em_standard"] for r in rows)),
         "line_bits_mean": _mean([r["line_bits"] for r in rows]),
         "target_bits_mean": _mean(target),
         "target_bits_median": _median(target),
