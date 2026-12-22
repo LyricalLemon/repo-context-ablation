@@ -19,7 +19,7 @@ REQUIRED = {
     "prompts": ("conditions", "format"),
     "models": ("general", "code"),
     "H1": ("from", "to"), "H2": ("from", "to"), "H3": ("from", "to"),
-    "unused": ("min_bits",),
+    "unused": ("start_bits", "drop_bits", "sensitivity_drop_bits"),
     "test": ("alpha", "n_boot", "n_flips", "seed"),
 }
 
@@ -89,12 +89,22 @@ def average(values: list[dict[str, float]]) -> dict[str, float]:
     return {t: float(np.mean([v[t] for v in values])) for t in tasks}
 
 
-def unused(by: dict, cond: str, min_bits: float) -> dict:
-    """Tasks whose block holds the definition but whose name gets less than `min_bits` cheaper."""
-    held = [t for t, r in by[cond].items() if r["relevant_packed"] and t in by["none"]
-            and target_bits(by["none"][t]) >= min_bits]
-    n = sum(target_bits(by["none"][t]) - target_bits(by[cond][t]) < min_bits for t in held)
+def unused(by: dict, cond: str, start_bits: float, drop_bits: float, need_definition: bool = True) -> dict:
+    """Tasks whose block holds the definition and whose name starts at `start_bits` or more,
+    but gets less than `drop_bits` cheaper. `need_definition=False` gives the same share
+    for a condition that never holds it (random), as the reference."""
+    held = [t for t, r in by[cond].items() if (r["relevant_packed"] or not need_definition) and t in by["none"]
+            and target_bits(by["none"][t]) >= start_bits]
+    n = sum(target_bits(by["none"][t]) - target_bits(by[cond][t]) < drop_bits for t in held)
     return {"eligible": len(held), "unused": n, "share": n / len(held) if held else None}
+
+
+def unused_table(design: dict, by: dict) -> dict:
+    """{drop_bits: {condition: share}} at the design's cut-off and its sensitivity values."""
+    u = design["unused"]
+    return {str(drop): {c: unused(by, c, u["start_bits"], drop, need_definition=c != "random")
+                        for c in ("random", "bm25", "bm25_graph", "oracle") if c in by}
+            for drop in (u["drop_bits"], *u["sensitivity_drop_bits"])}
 
 
 # ---------------------------------------------------------------- the tests

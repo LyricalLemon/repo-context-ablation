@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from rca.conditions import Config
-from rca.design import average, class_bits, h2_values, load_design, prompt_config, run_tests, unused
+from rca.design import average, class_bits, h2_values, load_design, prompt_config, run_tests, unused, unused_table
 from rca.stats import sign_flip_test
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,7 +35,7 @@ def test_the_design_file_loads_and_matches_the_code_defaults():
     ('status = "draft"', 'status = "maybe"', "draft or final"),
     ('to = "bm25_graph"', 'to = "oracle_last"', "not run"),
     ('"usage", "oracle"]', '"usages", "oracle"]', "unknown conditions"),
-    ("min_bits = 1.0", "", "missing"),
+    ("start_bits = 2.0", "", "missing"),
 ])
 def test_a_broken_design_is_refused(tmp_path, old, new, message):
     text = DESIGN.read_text(encoding="utf-8").replace('status = "final"', 'status = "draft"')
@@ -116,7 +116,18 @@ def test_run_tests_states_each_hypothesis_as_the_design_does():
 
 
 def test_unused():
-    by = cells({"none": 3.0, "oracle": 2.5}, {"none": 0, "oracle": 0}, n=4)
-    assert unused(by, "oracle", 1.0) == {"eligible": 4, "unused": 4, "share": 1.0}
-    assert unused(by, "oracle", 0.2) == {"eligible": 4, "unused": 0, "share": 0.0}
-    assert unused(by, "oracle", 5.0) == {"eligible": 0, "unused": 0, "share": None}
+    by = cells({"none": 3.0, "oracle": 2.5, "random": 2.9}, {"none": 0, "oracle": 0, "random": 0}, n=4)
+    assert unused(by, "oracle", 2.0, 1.0) == {"eligible": 4, "unused": 4, "share": 1.0}
+    assert unused(by, "oracle", 2.0, 0.2) == {"eligible": 4, "unused": 0, "share": 0.0}
+    assert unused(by, "oracle", 5.0, 1.0) == {"eligible": 0, "unused": 0, "share": None}
+    for r in by["random"].values():
+        r["relevant_packed"] = False
+    assert unused(by, "random", 2.0, 1.0)["eligible"] == 0
+    assert unused(by, "random", 2.0, 1.0, need_definition=False)["unused"] == 4
+    table = unused_table(load_design(DESIGN), by)
+    assert list(table) == ["1.0", "0.5", "2.0"] and table["1.0"]["random"]["eligible"] == 4
+
+
+def test_the_committed_design_is_final():
+    d = load_design(DESIGN)
+    assert d["status"] == "final" and d["decided"] and d["decided_by"]

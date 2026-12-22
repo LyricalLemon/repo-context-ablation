@@ -1,27 +1,29 @@
 # Main study on CrossCodeEval Python: H1 to H3, fixed before any main prompt is scored.
-# AI-written (Claude Code, 22 Dec 2026) as a proposal; disclosed in the AI-use log.
+# AI-written (Claude Code, 22 Dec 2026) as a proposal, settled by Noah Dias; disclosed in
+# the AI-use log.
 #
-# status = "draft" until Noah Dias has settled every value. scripts/make_main_set.py
-# refuses to write the task set unless status is "final" and this file is committed,
-# so the commit is the timestamp. rca.design reads it.
+# scripts/make_main_set.py refuses to write the task set unless status is "final" and this
+# file is committed, so the commit is the timestamp. rca.design reads it.
 #
 # Disclosure. Written after the MVP and pilot results were seen (100 tasks,
 # development data). None of those tasks is in the main set.
 #
-# Power, by normal approximation at 80% and the 5% level before Holm. The pilot has one
-# task per repository, so the correlation within repositories (ICC) is assumed, not
-# measured. For ICC 0.05, 0.1 and 0.2 the 1,278 tasks can detect
-#   H1  4.2, 4.8 and 5.9 points if 20% of tasks change (5.2, 5.9 and 7.2 if 30% do)
-#   H2  0.18, 0.21 and 0.25 bits per token (pilot SD 1.82, on 92% of tasks)
-#   H3  0.18, 0.20 and 0.25 bits (pilot SD 1.89; the pilot's estimate was -0.35)
+# Power, by normal approximation at 80% and the 5% level before Holm. SDs are measured on
+# the 50 pilot tasks. The pilot has one task per repository, so the correlation within
+# repositories (ICC) is assumed, not measured. For ICC 0.05, 0.1 and 0.2 the 1,278 tasks
+# can detect
+#   H1  3.6, 4.1 and 5.0 points (SD 38.2; the pilot's estimate was +11, on tasks the
+#       graph was debugged on)
+#   H2  0.18, 0.21 and 0.25 bits per token (SD 1.82, on 92% of tasks; estimate +1.04)
+#   H3  0.18, 0.20 and 0.25 bits (SD 1.89; estimate -0.35)
 #
 # Known limit of H1. A task is eligible when static analysis can resolve its definition,
 # and the graph uses the same kind of analysis, so this task set favours the graph.
 # The write-up must say so next to the H1 result.
 
-status = "draft"
-decided = ""
-decided_by = ""
+status = "final"
+decided = "2026-12-22"
+decided_by = "Noah Dias"
 
 [tasks]
 # Every eligible task not already used: the definition resolves uniquely and the first
@@ -76,11 +78,16 @@ from = "none"
 to = "oracle"
 
 [unused]
-# "Retrieved but unused": the block holds the definition, the name cost at least this
-# many bits without context, and it falls by less than this many bits. One bit is a
-# halving of surprise: the name becomes less than twice as likely. In the pilot this
-# marked 3 of 40 tasks for the code model and 5 of 39 for the general one.
-min_bits = 1.0
+# "Retrieved but unused": the block holds the definition, the name cost at least
+# start_bits without context, and it falls by less than drop_bits. Descriptive only, no
+# hypothesis test uses it. One bit is a halving of surprise: the name becomes less than
+# twice as likely. Starting at 2 bits leaves a name room to fall by 1.
+# A fall of 1 bit does not prove use: in the pilot, random code lowered the name that
+# much on 9 of 36 tasks (code model) and 11 of 35 (general). So the same share is always
+# reported for the random condition, and for the other drop_bits below.
+start_bits = 2.0
+drop_bits = 1.0
+sensitivity_drop_bits = [0.5, 2.0]
 
 [test]
 alpha = 0.05

@@ -17,7 +17,7 @@ import json
 import sys
 from pathlib import Path
 
-from rca.design import average, class_bits, h2_values, load_design, run_tests, unused
+from rca.design import average, class_bits, h2_values, load_design, run_tests, unused_table
 from rca.runlog import committed_file, git_state, write_json
 from rca.stats import by_condition, cluster_bootstrap
 
@@ -79,9 +79,7 @@ def main() -> int:
         if keep:
             out["H2_sensitivity"][name] = cluster_bootstrap([v[k] for k in keep], [repo[k] for k in keep],
                                                             t["n_boot"], t["seed"]).to_dict()
-    out["retrieved_but_unused"] = {
-        m: {c: unused(rows[m], c, design["unused"]["min_bits"]) for c in ("bm25", "bm25_graph", "oracle")
-            if c in rows[m]} for m in runs}
+    out["retrieved_but_unused"] = {m: unused_table(design, rows[m]) for m in runs}
 
     path = args.code / ("hypotheses_dev.json" if args.dev else "hypotheses.json")
     write_json(path, out)
@@ -95,8 +93,11 @@ def main() -> int:
                       f"n {r['n']} in {r['clusters']} repositories, p {r['p']:.2g}, Holm {r['p_holm']:.2g}"))
     for name, r in out["H2_sensitivity"].items():
         print(f"  H2 {name}: {r['estimate']:+.2f} [{r['low']:+.2f}, {r['high']:+.2f}], n {r['n']}")
-    print("  retrieved but unused: " + "; ".join(f"{m} {c} {u['unused']}/{u['eligible']}"
-                                                  for m, cs in out["retrieved_but_unused"].items() for c, u in cs.items()))
+    print(f"\nretrieved but unused (name starts at {design['unused']['start_bits']}+ bits; random is the reference)")
+    for m, table in out["retrieved_but_unused"].items():
+        for drop, cs in table.items():
+            print(f"  {m:<8} falls by less than {drop}: "
+                  + ", ".join(f"{c} {u['unused']}/{u['eligible']}" for c, u in cs.items()))
     print(f"\nsaved {path}")
     return 0
 

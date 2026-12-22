@@ -27,8 +27,8 @@ Full context lives outside the repository: `$FYP/build_brief.md` (practical fact
 ## Tests
 
 ```bash
-python -m pytest                                    # all 348 tests (lab machine)
-python -m pytest -m "not tokenizers and not data"   # 321 tests needing neither cached tokenisers nor $FYP/data
+python -m pytest                                    # all 349 tests (lab machine)
+python -m pytest -m "not tokenizers and not data"   # 322 tests needing neither cached tokenisers nor $FYP/data
 ```
 
 `bm25s` (in `requirements-dev.txt`) is a test-only reference for BM25; the pipeline must never import it.
@@ -65,9 +65,9 @@ python -m pytest -m "not tokenizers and not data"   # 321 tests needing neither 
 
 ## Rules that are easy to break
 
-- **The 1,278 unseen CrossCodeEval tasks are not for development.** Develop on the 100 MVP and pilot tasks only. No main prompt is scored until `configs/main_design.toml` says `status = "final"` and is committed.
+- **The 1,278 unseen CrossCodeEval tasks are not for development.** Develop on the 100 MVP and pilot tasks only. `configs/main_design.toml` was made final on 22 Dec 2026. Don't change it once a main prompt has been scored; a later change is a deviation to report.
 - **The graph never sees the target name or the current file.** `usage` and `oracle` do use the target name, so they are controls and not retrievers.
-- Runner defaults changed on 22 Dec: stop at the newline, reuse the context, no benchmark cursor. The MVP and pilot runs match `--standard-cursor --full-generation --no-shared-context`. The new defaults are accepted only once a GPU rerun gives the pilot's first lines and EM (`compare_runs.py`).
+- Runner defaults changed on 22 Dec: stop at the newline, reuse the context, no benchmark cursor. The MVP and pilot runs match `--standard-cursor --full-generation --no-shared-context`. The new defaults passed the GPU check on 22 Dec (`runs/m5check/`): the same first lines and EM as the pilot on 200 rows per model, bits within 0.36, 0.89 s per row. Don't mix rows from the two settings in one comparison of bits.
 - **Measured line:** the cursor is backed up one character, so the context is the prompt without its final dot and the measured line is `.` + ground truth + newline, for both generation and surprisal. Use `rca.prompt.backed_up_cursor`; don't reimplement it.
 - **Equal budgets:** every condition gets the same retrieved-token budget (MVP: 2,048 retrieved, prefix cut to 2,048). Count tokens on the rendered text, as the packer does. Never compare settings at unequal budgets.
 - The current file is never in the retrieval index, because the rest of it contains the answer.
