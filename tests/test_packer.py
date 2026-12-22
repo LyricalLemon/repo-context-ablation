@@ -9,7 +9,15 @@ be checked by hand; one test uses the real Qwen tokeniser.
 import pytest
 
 from rca.chunking import Chunk, fixed_windows, split_lines
-from rca.conditions import ALL_CONDITIONS, CONDITIONS, Config, build_task_prompts, mentions, pack_filler
+from rca.conditions import (
+    ALL_CONDITIONS,
+    CONDITIONS,
+    PILOT_CONDITIONS,
+    Config,
+    build_task_prompts,
+    mentions,
+    pack_filler,
+)
 from rca.data.cceval import Task
 from rca.packer import count_tokens, cut_prefix, cut_snippet_end, merge_spans, pack
 from rca.prompt import native_prompt, plain_prompt, render_snippets, render_snippets_native
@@ -24,6 +32,7 @@ class WordTokenizer:
 
 
 W = WordTokenizer()
+PILOT = CONDITIONS + PILOT_CONDITIONS
 
 
 def numbered(n: int, prefix: str = "line") -> str:
@@ -286,10 +295,10 @@ def test_native_rows_share_snippets_with_plain():
     files = repo()
     task, row = task_and_row(files)
     rows = build_task_prompts(task, row, files, W, Config(budget=200, prefix_budget=100),
-                              conditions=ALL_CONDITIONS, repo_name="owner/repo", native_conditions=CONDITIONS)
+                              conditions=PILOT, repo_name="owner/repo", native_conditions=CONDITIONS)
     plain = {r["condition"]: r for r in rows if r["prompt_format"] == "plain"}
     native = {r["condition"]: r for r in rows if r["prompt_format"] == "native"}
-    assert list(native) == list(CONDITIONS) and list(plain) == list(ALL_CONDITIONS)
+    assert list(native) == list(CONDITIONS) and list(plain) == list(PILOT)
     for cond, n in native.items():
         p = plain[cond]
         assert n["context"].startswith("<|repo_name|>owner/repo\n")

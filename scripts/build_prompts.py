@@ -1,7 +1,7 @@
 """Build prompts for a task sample: every task under every condition.
 
-AI-written (Claude Code, 4 Dec 2026; pilot options added 18 Dec 2026), disclosed
-in the AI-use log. See rca.packer for the packing rules and rca.conditions for
+AI-written (Claude Code, 4 Dec 2026; pilot options added 18 Dec 2026; main-study
+conditions and --workers added 22 Dec 2026), disclosed in the AI-use log. See rca.packer for the packing rules and rca.conditions for
 the conditions and the native format.
 
 Usage (lab machine, inside the rca environment; CPU only, tokenisers only):
@@ -13,6 +13,10 @@ Usage (lab machine, inside the rca environment; CPU only, tokenisers only):
     python scripts/build_prompts.py --sample pilot_sample --out pilot_prompts \
         --conditions none,random,bm25,oracle,oracle_first,oracle_last \
         --native-conditions none,random,bm25,oracle --count-also gemma
+
+    # Main study: the graph and name-only conditions, on several cores
+    python scripts/build_prompts.py --sample main_sample --out main_prompts --workers 4 \
+        --conditions none,random,bm25,bm25_graph,usage,oracle
 
 Output in $FYP/data/cceval/ (or --out-dir; refuses to overwrite without --force):
     without --out:  mvp_prompts_<model>.jsonl, _meta.json, _check.md
@@ -28,6 +32,7 @@ import json
 import os
 import statistics
 import sys
+from multiprocessing import get_context
 from pathlib import Path
 
 from rca.chunking import split_lines
@@ -80,6 +85,9 @@ def main() -> int:
     ap.add_argument("--prefix-budget", type=int, default=Config.prefix_budget)
     ap.add_argument("--query-lines", type=int, default=Config.query_lines)
     ap.add_argument("--seed", type=int, default=Config.seed)
+    ap.add_argument("--graph-budget", type=int, default=Config.graph_budget)
+    ap.add_argument("--outline-over", type=int, default=Config.outline_over)
+    ap.add_argument("--workers", type=int, default=1, help="processes; the output does not depend on it")
     ap.add_argument("--force", action="store_true", help="overwrite existing prompts")
     args = ap.parse_args()
 
@@ -118,29 +126,19 @@ def main() -> int:
              if t.task_id in wanted}
     slugs = {k: r["slug"] for k, r in latest_rows(data / "manifest.jsonl", "repo_id").items()}
     cfg = Config(budget=args.budget, prefix_budget=args.prefix_budget,
-                 query_lines=args.query_lines, seed=args.seed)
-    tok = load_tokenizer(args.model)
-    others = {m: load_tokenizer(m) for m in count_also}
-
+                 query_lines=args.query_lines, seed=args.seed,
+                 graph_budget=args.graph_budget, outline_over=args.outline_over)
+    job = dict(data=data, model=args.model, count_also=count_also, cfg=cfg, conditions=args.conditions,
+               native_conditions=args.native_conditions)
+    work = [(srow, tasks[srow["task_id"]], slugs[tasks[srow["task_id"]].repo_id]) for srow in sample]
     rows = {fmt: [] for fmt in names}
-    for i, srow in enumerate(sample, 1):
-        task = tasks[srow["task_id"]]
-        files = read_py_files(data / "repos" / task.repo_id).files
-        repo_name = slugs[task.repo_id] if args.native_conditions else None
-        task_rows = build_task_prompts(task, srow, files, tok, cfg, conditions=args.conditions,
-                                       repo_name=repo_name, native_conditions=args.native_conditions)
-        check_task_rows(task_rows, task, srow, files, tok, cfg, repo_name)
-        for r in task_rows:
-            if r["prompt_format"] == "plain" and others:
-                block = r["context"][r["block_offset"]:r["block_offset"] + r["retrieved_chars"]]
-                prefix = r["context"][len(r["context"]) - r["prefix_chars"]:]
-                r["tokens_by_model"] = {m: {"context": count_tokens(t, r["context"]),
-                                            "retrieved": count_tokens(t, block),
-                                            "prefix": count_tokens(t, prefix)} for m, t in others.items()}
-            rows[r["prompt_format"]].append(r)
-        print(f"  {i:2d}/{len(sample)} {task.task_id}: " + ", ".join(
-            f"{r['condition']}{'/n' if r['prompt_format'] == 'native' else ''} {r['retrieved_tokens']}"
-            for r in task_rows))
+    if args.workers > 1:
+        # spawn: each worker loads its own tokenisers. imap keeps the sample's order.
+        with get_context("spawn").Pool(args.workers, initializer=start_worker, initargs=(job,)) as pool:
+            collect(pool.imap(build_one, work, chunksize=4), len(sample), rows)
+    else:
+        start_worker(job)
+        collect(map(build_one, work), len(sample), rows)
 
     for fmt, name in names.items():
         with open(out_dir / f"{name}.jsonl", "w", encoding="utf-8") as fh:
@@ -161,6 +159,41 @@ def main() -> int:
         print(f"\n{name}.jsonl ({fmt}, {len(rows[fmt])} rows)")
         print(json.dumps(summary, indent=2))
     return 0
+
+
+_JOB: dict = {}
+
+
+def start_worker(job: dict) -> None:
+    _JOB.update(job, tok=load_tokenizer(job["model"]), others={m: load_tokenizer(m) for m in job["count_also"]})
+
+
+def build_one(item) -> list[dict]:
+    """All rows of one task, checked."""
+    srow, task, slug = item
+    tok, cfg = _JOB["tok"], _JOB["cfg"]
+    files = read_py_files(_JOB["data"] / "repos" / task.repo_id).files
+    repo_name = slug if _JOB["native_conditions"] else None
+    task_rows = build_task_prompts(task, srow, files, tok, cfg, conditions=_JOB["conditions"],
+                                   repo_name=repo_name, native_conditions=_JOB["native_conditions"])
+    check_task_rows(task_rows, task, srow, files, tok, cfg, repo_name)
+    for r in task_rows:
+        if r["prompt_format"] == "plain" and _JOB["others"]:
+            block = r["context"][r["block_offset"]:r["block_offset"] + r["retrieved_chars"]]
+            prefix = r["context"][len(r["context"]) - r["prefix_chars"]:]
+            r["tokens_by_model"] = {m: {"context": count_tokens(t, r["context"]),
+                                        "retrieved": count_tokens(t, block),
+                                        "prefix": count_tokens(t, prefix)} for m, t in _JOB["others"].items()}
+    return task_rows
+
+
+def collect(results, n: int, rows: dict[str, list]) -> None:
+    for i, task_rows in enumerate(results, 1):
+        for r in task_rows:
+            rows[r["prompt_format"]].append(r)
+        print(f"  {i:2d}/{n} {task_rows[0]['task_id']}: " + ", ".join(
+            f"{r['condition']}{'/n' if r['prompt_format'] == 'native' else ''} {r['retrieved_tokens']}"
+            for r in task_rows), flush=True)
 
 
 def check_task_rows(task_rows: list[dict], task, srow: dict, files: dict[str, str], tok, cfg: Config,
@@ -187,6 +220,15 @@ def check_task_rows(task_rows: list[dict], task, srow: dict, files: dict[str, st
             for cid in r["chunks"]:
                 path, text = chunk_text(cid, files)
                 assert not mentions(target, text) and not mentions(target, path), (tid, cid)
+        if r["condition"] == "usage":  # the name, and no line that defines it
+            assert mentions(target, block) and not r["relevant_packed"], tid
+        if r["condition"] == "bm25_graph":
+            assert r["graph_tokens"] <= cfg.graph_budget and task.file not in {u["file"] for u in r["graph_units"]}, tid
+            for cid in r["chunks"]:  # BM25 pieces hold no line the graph shows
+                path, _, span = cid.rpartition(":")
+                start, end = map(int, span.split("-"))
+                assert not any(u["file"] == path and a < end and b > start
+                               for u in r["graph_units"] for a, b in u["ranges"]), (tid, cid)
     for fmt in ("plain", "native"):
         first, last = by.get((fmt, "oracle_first")), by.get((fmt, "oracle_last"))
         if first and last:
@@ -207,7 +249,7 @@ def _stats(values: list[float]) -> dict:
 def summarise(rows: list[dict], cfg: Config) -> dict:
     present = [c for c in ALL_CONDITIONS if any(r["condition"] == c for r in rows)]
     by = {c: [r for r in rows if r["condition"] == c] for c in present}
-    n = len(by[present[0]])
+    n = len({r["task_id"] for r in rows})
     out = {
         "rows": len(rows),
         "tasks": n,
@@ -245,6 +287,18 @@ def summarise(rows: list[dict], cfg: Config) -> dict:
             "filler_chunks_mean": round(statistics.mean(len(r["chunks"]) for r in first), 1),
             "no_filler": sum(not r["chunks"] for r in first),
         }
+    if "bm25_graph" in by:
+        g = by["bm25_graph"]
+        out["bm25_graph"] = {
+            "graph_tokens": _stats([r["graph_tokens"] for r in g]),
+            "graph_empty": sum(not r["graph_units"] for r in g),
+            "prefix_unparsed": sum(not r["graph_parsed"] for r in g),
+            "graph_holds_definition": sum(r["graph_holds_definition"] for r in g),
+            "definition_in_block": sum(r["relevant_packed"] for r in g),
+            "units_mean": round(statistics.mean(len(r["graph_units"]) for r in g), 1),
+        }
+    if "usage" in by:
+        out["usage"] = {"tasks_with_a_usage": len(by["usage"]), "tasks_without": n - len(by["usage"])}
     if rows[0].get("prompt_format") == "native":
         out["header_tokens"] = _stats([r["header_tokens"] for r in rows])
     others = sorted({m for r in rows for m in r.get("tokens_by_model", {})})
